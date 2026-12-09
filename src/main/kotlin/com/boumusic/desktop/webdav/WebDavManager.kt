@@ -266,4 +266,20 @@ class WebDavManager {
             Result.failure(e)
         }
     }
+
+    suspend fun deleteFile(config: FtpConfig, remotePath: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val normalizedPath = if (remotePath.startsWith("/")) remotePath else "/$remotePath"
+            val targetUrl = buildEncodedUrl(config, normalizedPath, trailingSlash = false)
+            val reqBuilder = Request.Builder().url(targetUrl).delete()
+            addAuth(reqBuilder, config)
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val ok = response.isSuccessful || response.code in 200..204
+                if (ok) Result.success(true)
+                else Result.failure(Exception("HTTP ${response.code}: No se pudo borrar el archivo en WebDAV"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }

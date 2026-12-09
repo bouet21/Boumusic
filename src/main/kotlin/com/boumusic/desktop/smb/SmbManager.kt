@@ -279,6 +279,34 @@ class SmbManager {
         }
     }
 
+    suspend fun deleteFile(config: FtpConfig, remotePath: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var session: Session? = null
+        var share: DiskShare? = null
+        try {
+            connection = smbClient.connect(config.host, config.port)
+            session = connection.authenticate(getAuthContext(config))
+            val shareName = config.cleanSmbShare.ifBlank { "Musica" }
+            share = session.connectShare(shareName) as DiskShare
+
+            val normalizedPath = remotePath.trim().removePrefix("/").removePrefix("\\").replace("/", "\\")
+            if (normalizedPath.isBlank()) {
+                return@withContext Result.failure(Exception("Ruta remota vacía"))
+            }
+            if (!share.fileExists(normalizedPath)) {
+                return@withContext Result.failure(Exception("El archivo no existe en el servidor SMB"))
+            }
+            share.rm(normalizedPath)
+            Result.success(true)
+        } catch (t: Throwable) {
+            Result.failure(Exception(t.message ?: "Error al borrar archivo en SMB", t))
+        } finally {
+            try { share?.close() } catch (_: Throwable) {}
+            try { session?.close() } catch (_: Throwable) {}
+            try { connection?.close() } catch (_: Throwable) {}
+        }
+    }
+
     suspend fun listAllAudioRecursive(config: FtpConfig, maxItems: Int = 10000, maxDepth: Int = 6): Result<List<FtpItem>> = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var session: Session? = null

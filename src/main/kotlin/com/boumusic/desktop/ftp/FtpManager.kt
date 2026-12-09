@@ -550,4 +550,41 @@ class FtpManager(
             } catch (_: Exception) {}
         }
     }
+
+    suspend fun deleteSong(config: FtpConfig, remotePath: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (config.isSubsonic) {
+            return@withContext Result.failure(Exception("Subsonic/Navidrome es de solo lectura y no permite borrar archivos"))
+        }
+        if (config.isSmb) {
+            return@withContext smbManager.deleteFile(config, remotePath)
+        }
+        if (config.isWebDav) {
+            return@withContext webDavManager.deleteFile(config, remotePath)
+        }
+
+        var client: FTPClient? = null
+        try {
+            val (host, port) = sanitizeHostAndPort(config)
+            client = createClient(config)
+            client.connect(host, port)
+            val user = config.username.trim().ifBlank { "anonymous" }
+            if (!client.login(user, config.password)) {
+                return@withContext Result.failure(Exception("Autenticación fallida al borrar en servidor FTP"))
+            }
+            configurePostLogin(client)
+            client.enterLocalPassiveMode()
+
+            val targetPath = if (remotePath.isBlank()) "/" else remotePath
+            val alt = if (targetPath.startsWith("/")) targetPath.removePrefix("/") else "/$targetPath"
+            val deleted = client.deleteFile(targetPath) || client.deleteFile(alt)
+            if (deleted) Result.success(true)
+            else Result.failure(Exception("El servidor FTP no permitió borrar el archivo: $remotePath"))
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            try {
+                if (client?.isConnected == true) client.disconnect()
+            } catch (_: Exception) {}
+        }
+    }
 }

@@ -1,11 +1,23 @@
 package com.boumusic.desktop
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,6 +69,8 @@ fun main() {
     val showSleepTimer by viewModel.showSleepTimerDialog.collectAsState()
     val songDetails by viewModel.showSongDetailsDialog.collectAsState()
     val songToAddToPlaylist by viewModel.showAddToPlaylistDialog.collectAsState()
+    val songToDelete by viewModel.showDeleteSongDialog.collectAsState()
+    val deleteSongError by viewModel.deleteSongError.collectAsState()
 
     val currentSong by viewModel.player.currentSong.collectAsState()
     val isPlaying by viewModel.player.isPlaying.collectAsState()
@@ -192,6 +206,87 @@ fun main() {
                         song = s,
                         viewModel = viewModel,
                         onDismiss = { viewModel.showAddToPlaylistDialog.value = null }
+                    )
+                }
+
+                songToDelete?.let { s ->
+                    AlertDialog(
+                        onDismissRequest = { viewModel.showDeleteSongDialog.value = null },
+                        containerColor = com.boumusic.desktop.ui.theme.DarkSurface,
+                        shape = RoundedCornerShape(18.dp),
+                        title = {
+                            Text(
+                                text = "¿Borrar canción?",
+                                color = com.boumusic.desktop.ui.theme.TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column {
+                                Text(
+                                    text = "${s.title} — ${s.artist}",
+                                    color = com.boumusic.desktop.ui.theme.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = if (s.isRemote) {
+                                        "Se eliminará permanentemente el archivo del servidor remoto (${s.remotePath}). Esta acción no se puede deshacer."
+                                    } else {
+                                        "Se eliminará permanentemente el archivo de tu equipo (${s.path}). Esta acción no se puede deshacer."
+                                    },
+                                    color = com.boumusic.desktop.ui.theme.TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    viewModel.deleteSong(s)
+                                    viewModel.showDeleteSongDialog.value = null
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252))
+                            ) {
+                                Text("Borrar", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.showDeleteSongDialog.value = null }) {
+                                Text("Cancelar", color = com.boumusic.desktop.ui.theme.TextSecondary)
+                            }
+                        }
+                    )
+                }
+
+                deleteSongError?.let { errMsg ->
+                    AlertDialog(
+                        onDismissRequest = { viewModel.deleteSongError.value = null },
+                        containerColor = com.boumusic.desktop.ui.theme.DarkSurface,
+                        shape = RoundedCornerShape(18.dp),
+                        title = {
+                            Text(
+                                text = "No se pudo borrar la canción",
+                                color = Color(0xFFFF5252),
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = errMsg,
+                                color = com.boumusic.desktop.ui.theme.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { viewModel.deleteSongError.value = null },
+                                colors = ButtonDefaults.buttonColors(containerColor = com.boumusic.desktop.ui.theme.NeonCyan)
+                            ) {
+                                Text("Entendido", color = com.boumusic.desktop.ui.theme.DarkBackground, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     )
                 }
             }

@@ -536,6 +536,98 @@ class DesktopMusicViewModel(
     val showSleepTimerDialog = MutableStateFlow(false)
     val showSongDetailsDialog = MutableStateFlow<Song?>(null)
     val showAddToPlaylistDialog = MutableStateFlow<Song?>(null)
+    val showDeleteSongDialog = MutableStateFlow<Song?>(null)
+    val deleteSongError = MutableStateFlow<String?>(null)
+
+    fun deleteSong(song: Song, onResult: ((Result<Unit>) -> Unit)? = null) {
+        scope.launch {
+            deleteSongError.value = null
+            // Detener reproducción primero para liberar cualquier handle abierto (crítico en Windows)
+            val isCurrentPlaying = player.currentSong.value?.let { cur ->
+                cur.path.equals(song.path, ignoreCase = true) ||
+                    (song.isRemote && cur.isRemote && cur.remotePath == song.remotePath && cur.remoteHost == song.remoteHost)
+            } == true
+            if (isCurrentPlaying) {
+                player.stop()
+            }
+
+            if (song.isRemote) {
+                val config = findServerForSong(song)
+                if (config == null) {
+                    val err = "No se encontró el servidor remoto para borrar esta canción"
+                    deleteSongError.value = err
+                    onResult?.invoke(Result.failure(Exception(err)))
+                    return@launch
+                }
+                val res = ftpManager.deleteSong(config, song.remotePath)
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()?.message ?: "Error al borrar canción remota"
+                    deleteSongError.value = err
+                    onResult?.invoke(Result.failure(Exception(err)))
+                    return@launch
+                }
+                // Actualizar explorador remoto si estamos viendo ese servidor
+                _serverItems.update { items -> items.filterNot { it.path == song.remotePath } }
+            } else {
+                val deleted = withContext(Dispatchers.IO) {
+                    val file = File(song.path)
+                    if (!file.exists()) {
+                        true
+                    } else {
+                        var ok = file.delete()
+                        if (!ok) {
+                            // Breve reintento por si Windows aún estaba cerrando el stream de audio
+                            Thread.sleep(150)
+                            ok = file.delete()
+                        }
+                        ok
+                    }
+                }
+                if (!deleted) {
+                    val err = "No se pudo borrar el archivo '${File(song.path).name}'. Comprueba que no esté en uso ni protegido."
+                    deleteSongError.value = err
+                    onResult?.invoke(Result.failure(Exception(err)))
+                    return@launch
+                }
+                val updatedCache = withContext(Dispatchers.IO) { repository.removeCachedSong(song.path) }
+                _songs.update { list ->
+                    val filtered = list.filterNot { it.path.equals(song.path, ignoreCase = true) }
+                    if (filtered.isEmpty() && updatedCache.isNotEmpty()) updatedCache else filtered
+                }
+            }
+
+            // Limpiar de la cola de reproducción y del historial
+            val q = _playbackQueue.value
+            val matchingIndices = q.indices.filter { idx ->
+                val item = q[idx]
+                item.path.equals(song.path, ignoreCase = true) ||
+                    (song.isRemote && item.isRemote && item.remotePath == song.remotePath && item.remoteHost == song.remoteHost)
+            }.sortedDescending()
+            for (idx in matchingIndices) {
+                removeFromQueue(idx)
+            }
+            playHistory.removeAll { it.path.equals(song.path, ignoreCase = true) }
+            historyPointer = historyPointer.coerceAtMost(playHistory.size - 1)
+
+            // Limpiar de todas las playlists y persistir
+            val updatedPlaylists = _playlists.value.map { p ->
+                if (song.isRemote) {
+                    p.copy(remoteSongs = p.remoteSongs.filterNot {
+                        it.remotePath == song.remotePath && it.remoteHost == song.remoteHost
+                    })
+                } else {
+                    p.copy(songIds = p.songIds.filterNot { it == song.id })
+                }
+            }
+            _playlists.value = updatedPlaylists
+            repository.savePlaylists(updatedPlaylists)
+            _selectedPlaylist.value?.let { sel ->
+                _selectedPlaylist.value = updatedPlaylists.firstOrNull { it.id == sel.id }
+            }
+
+            onResult?.invoke(Result.success(Unit))
+        }
+    }
 
     // SERVIDORES REMOTOS (SMB / FTP / WebDAV)
     private val _savedServers = MutableStateFlow<List<FtpConfig>>(emptyList())

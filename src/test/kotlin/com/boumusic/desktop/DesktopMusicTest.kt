@@ -581,4 +581,40 @@ class DesktopMusicTest {
             vm.shutdown()
         }
     }
+
+    @Test
+    fun testDeleteLocalSongRemovesFileAndQueue() {
+        val tempFile = java.io.File.createTempFile("boumusic_delete_test_", ".mp3")
+        tempFile.writeBytes(byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+        assertTrue(tempFile.exists())
+
+        val song = Song(
+            id = tempFile.absolutePath.hashCode().toLong(),
+            title = "Temp Song",
+            artist = "Test Artist",
+            album = "Test",
+            duration = 1000L,
+            path = tempFile.absolutePath
+        )
+
+        val vm = com.boumusic.desktop.viewmodel.DesktopMusicViewModel()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var deleteResult: Result<Unit>? = null
+        try {
+            vm.addToQueue(song)
+            assertEquals(1, vm.playbackQueue.value.size)
+
+            vm.deleteSong(song) { res ->
+                deleteResult = res
+                latch.countDown()
+            }
+            assertTrue("deleteSong debe completarse a tiempo", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("deleteSong debe devolver éxito", deleteResult?.isSuccess == true)
+            assertFalse("El archivo local debe haberse borrado del disco", tempFile.exists())
+            assertTrue("La canción borrada debe eliminarse de la cola", vm.playbackQueue.value.isEmpty())
+        } finally {
+            vm.shutdown()
+            if (tempFile.exists()) tempFile.delete()
+        }
+    }
 }

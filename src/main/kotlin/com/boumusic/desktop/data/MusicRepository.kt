@@ -106,6 +106,12 @@ class MusicRepository {
         current
     }
 
+    fun removeCachedSong(path: String): List<Song> = synchronized(cacheLock) {
+        val current = loadCachedSongs().filterNot { it.path.equals(path, ignoreCase = true) }
+        saveCachedSongs(current)
+        current
+    }
+
     suspend fun scanLocalSongs(folder: File = defaultMusicDir): List<Song> = withContext(Dispatchers.IO) {
         val foldersToScan = if (folder == defaultMusicDir && candidateFolders.isNotEmpty()) candidateFolders else listOf(folder)
 

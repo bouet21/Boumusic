@@ -367,6 +367,7 @@ fun ServersScreen(viewModel: DesktopMusicViewModel, modifier: Modifier = Modifie
                     items(serverItems) { item ->
                         RemoteFileRow(
                             item = item,
+                            canDelete = !config.isSubsonic,
                             onClick = {
                                 if (item.isDirectory) {
                                     viewModel.loadServerDirectory(item.path)
@@ -395,6 +396,25 @@ fun ServersScreen(viewModel: DesktopMusicViewModel, modifier: Modifier = Modifie
                             },
                             onDownload = {
                                 viewModel.downloadRemoteSong(item) {}
+                            },
+                            onDelete = {
+                                val (parsedArtist, parsedTitle) = AudioMetadataHelper.parseFileNameMetadata(
+                                    fileName = item.name,
+                                    parentFolderName = serverPath
+                                )
+                                val s = Song(
+                                    id = item.path.hashCode().toLong(),
+                                    title = parsedTitle,
+                                    artist = parsedArtist,
+                                    album = config.name,
+                                    duration = if (item.size > 1024L) (item.size * 1000L) / 24000L else 0L,
+                                    path = item.path,
+                                    isRemote = true,
+                                    remoteHost = config.host,
+                                    remotePath = item.path,
+                                    fileSize = if (item.size > 0L) item.size else 0L
+                                )
+                                viewModel.showDeleteSongDialog.value = s
                             }
                         )
                     }
@@ -515,9 +535,11 @@ private fun BreadcrumbsRow(currentPath: String, onNavigate: (String) -> Unit) {
 @Composable
 private fun RemoteFileRow(
     item: FtpItem,
+    canDelete: Boolean,
     onClick: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -563,6 +585,17 @@ private fun RemoteFileRow(
             Spacer(modifier = Modifier.width(4.dp))
             IconButton(onClick = onDownload, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Download, contentDescription = "Descargar al PC", tint = TextSecondary, modifier = Modifier.size(16.dp))
+            }
+            if (canDelete) {
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Borrar canción",
+                        tint = androidx.compose.ui.graphics.Color(0xFFFF5252),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }
