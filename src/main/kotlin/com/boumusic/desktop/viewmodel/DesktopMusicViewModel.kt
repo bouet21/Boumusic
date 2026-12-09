@@ -540,7 +540,7 @@ class DesktopMusicViewModel(
     val deleteSongError = MutableStateFlow<String?>(null)
 
     fun deleteSong(song: Song, onResult: ((Result<Unit>) -> Unit)? = null) {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             deleteSongError.value = null
             // Detener reproducción primero para liberar cualquier handle abierto (crítico en Windows)
             val isCurrentPlaying = player.currentSong.value?.let { cur ->
