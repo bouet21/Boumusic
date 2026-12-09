@@ -1,6 +1,6 @@
 # 🖥️ Boumusic Desktop — Reproductor de Música Moderno y Ligero (Windows & Linux)
 
-[![Release](https://img.shields.io/github/v/release/bouet21/Boumusic-Desktop?color=00F5D4&label=Versi%C3%B3n%20Oficial%20v2.1.0)](https://github.com/bouet21/Boumusic-Desktop/releases)
+[![Release](https://img.shields.io/github/v/release/bouet21/Boumusic?color=00F5D4&label=Versi%C3%B3n%20Oficial%20v2.2.0)](https://github.com/bouet21/Boumusic/releases/latest)
 [![Platform](https://img.shields.io/badge/Plataforma-Windows%20%7C%20Linux-7B2CBF)](#)
 [![Compose Desktop](https://img.shields.io/badge/Compose%20Multiplatform-1.6.11-brightgreen)](https://www.jetbrains.com/lp/compose-multiplatform/)
 [![Audio](https://img.shields.io/badge/Audio-Gapless%20%7C%20ReplayGain%20%7C%20Biquad%20EQ-00F5D4)](#)
@@ -8,6 +8,8 @@
 [![Protocols](https://img.shields.io/badge/Protocolos-Subsonic%20%7C%20SMB%20%7C%20WebDAV%20%7C%20FTP-blue)](#)
 
 **Boumusic Desktop** es un reproductor de música moderno y de alta fidelidad para ordenador (Windows y Linux) creado desde cero con **Compose Multiplatform (Kotlin)**. Ha sido diseñado para amantes de la música local, audiófilos y self-hosters que buscan una experiencia fluida, estética ciberpunk personalizable, cero publicidad, integración con el sistema operativo y conexión nativa a servidores **Subsonic / Navidrome / Jellyfin**, carpetas **SMB (Windows y Samba)** y servidores en la nube.
+
+> 📱 **¿Buscas la versión móvil?** Visita el repositorio oficial de **[Boumusic Android (`bouet21/Boumusic-old`)](https://github.com/bouet21/Boumusic-old)** (compatible con Android 7–17).
 
 ---
 
@@ -37,6 +39,23 @@
 
 ---
 
+## 🆕 Novedades de la v2.2.0
+
+* 🗑️ **Botón "Borrar canción" (Local y Remoto)**:
+  * Disponible en el menú de 3 puntitos de la Biblioteca Local y en las pistas de servidores remotos **SMB, FTP y WebDAV** (oculto automáticamente en servidores Subsonic/Navidrome de solo lectura).
+  * Incluye diálogo de confirmación, detiene la reproducción activa para liberar el archivo en Windows y limpia cola, historial, caché y listas automáticamente.
+* 📥 **Descargador renovado y mucho más fiable**:
+  * **Descarga automática de `ffmpeg` estático** en `~/.boumusic/bin` (junto con `yt-dlp`) para convertir automáticamente a **MP3 320 kbps con metadatos ID3v2** reproducibles al instante.
+  * **Coincidencia verificada de título y artista** (con normalización Unicode de tildes) para evitar descargar temas equivocados.
+  * **Soporte mejorado para pistas sueltas de Spotify** (artista, duración y carátula reales) y **enlaces directos de YouTube / YouTube Music**.
+  * **Cola con concurrencia limitada** (máximo 3 descargas simultáneas), directorios temporales aislados por tarea, cancelación real de subprocesos (`destroyForcibly`), estado en vivo y botón de **Reintentar**.
+* 🔊 **Reproducción extendida con fallback FFmpeg**:
+  * Soporte automático para archivos `.m4a`, `.aac`, `.opus` y `.webm` mediante decodificación PCM con FFmpeg (tanto local con *seek* rápido como en streaming remoto).
+* 🛠️ **Estabilidad general**:
+  * Subidas SMB sin carpetas duplicadas y cierre seguro de handles; URLs con espacios/acentos correctamente codificadas en WebDAV; persistencia completa de servidores Subsonic en configuración y backups; deduplicación y borrado de canciones en listas; cierre limpio de procesos al salir.
+
+---
+
 ## ⚡ Flujo de Conexión y Arquitectura
 
 ```mermaid
@@ -45,11 +64,11 @@ flowchart LR
         A["📡 Subsonic / Navidrome / Jellyfin"]
         B["🗄️ Red SMB2/SMB3 (Windows/Linux)"]
         C["☁️ WebDAV / Nextcloud / FTPS"]
-        D["💾 Almacenamiento Local (FLAC/MP3)"]
+        D["💾 Almacenamiento Local (FLAC/MP3/M4A/Opus)"]
     end
 
     subgraph AudioEngine ["2. Motor de Audio Boumusic"]
-        E["🏷️ Extracción ID3v2/Vorbis"]
+        E["🏷️ Extracción ID3v2/Vorbis + Fallback FFmpeg"]
         F["⚡ Reproducción Gapless (0ms)"]
         G["🎚️ Normalización ReplayGain / EBU"]
         H["🎛️ Ecualizador 5 Bandas (Biquad IIR)"]
@@ -77,28 +96,28 @@ A diferencia de los reproductores modernos construidos sobre Electron o navegado
 
 ---
 
-## 📲 Descarga Directa (v2.1.0)
+## 📲 Descarga Directa (v2.2.0)
 
 | Sistema | Paquete | Enlace de Descarga |
 | :--- | :--- | :--- |
-| **Windows x64** 🪟 | **Instalador Guiado (Setup EXE)** | 👉 **[Descargar Boumusic-2.1.0-Setup.exe](https://github.com/bouet21/Boumusic-Desktop/releases/download/v2.1.0/Boumusic-2.1.0-Setup.exe)** |
-| **Windows x64** 🪟 | **Portable (ZIP)** | 👉 **[Descargar Boumusic-Desktop-v2.1.0-windows-x64.zip](https://github.com/bouet21/Boumusic-Desktop/releases/download/v2.1.0/Boumusic-Desktop-v2.1.0-windows-x64.zip)** |
-| **Linux x64** 🐧 | **AppImage Autónomo (Sin requerir Java)** | 👉 **[Descargar Boumusic-2.1.0-x86_64.AppImage](https://github.com/bouet21/Boumusic-Desktop/releases/download/v2.1.0/Boumusic-2.1.0-x86_64.AppImage)** |
-| **Linux x64** 🐧 | **Paquete Portable (Tarball + JRE embebido)** | 👉 **[Descargar Boumusic-2.1.0-linux-x64.tar.gz](https://github.com/bouet21/Boumusic-Desktop/releases/download/v2.1.0/Boumusic-2.1.0-linux-x64.tar.gz)** |
-| **Linux x64** 🐧 | **Paquete Lanzador (Script + JAR)** | 👉 **[Descargar Boumusic-Linux-x64-v2.1.0.zip](https://github.com/bouet21/Boumusic-Desktop/releases/download/v2.1.0/Boumusic-Linux-x64-v2.1.0.zip)** |
+| **Windows x64** 🪟 | **Instalador Guiado (Setup EXE)** | 👉 **[Descargar Boumusic-2.2.0-Setup.exe](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0-Setup.exe)** |
+| **Windows x64** 🪟 | **Instalador Windows (MSI)** | 👉 **[Descargar Boumusic-2.2.0.msi](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0.msi)** |
+| **Windows x64** 🪟 | **Portable (ZIP)** | 👉 **[Descargar Boumusic-Desktop-v2.2.0-windows-x64.zip](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-Desktop-v2.2.0-windows-x64.zip)** |
+| **Linux x64** 🐧 | **AppImage Autónomo (Sin requerir Java)** | 👉 **[Descargar Boumusic-2.2.0-x86_64.AppImage](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0-x86_64.AppImage)** |
+| **Linux x64** 🐧 | **Paquete Portable (Tarball + JRE embebido)** | 👉 **[Descargar Boumusic-2.2.0-linux-x64.tar.gz](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0-linux-x64.tar.gz)** |
 
-*(Consulta todas las versiones anteriores en la sección de [Releases de GitHub](https://github.com/bouet21/Boumusic-Desktop/releases) o revisa el historial detallado en [CHANGELOG.md](CHANGELOG.md)).*
+*(Consulta todas las versiones anteriores en la sección de [Releases de GitHub](https://github.com/bouet21/Boumusic/releases) o revisa el historial detallado en [CHANGELOG.md](CHANGELOG.md)).*
 
 ### 🔒 Verificación de Integridad (SHA-256)
 
 Para verificar que tus archivos descargados son auténticos y no han sufrido alteraciones:
 
 ```text
-f01669c888f3b5b5130f36a119775e9f2409c1d3cfb15050bc64a7affd61c6bb  Boumusic-2.1.0-Setup.exe
-0bb95a3dbf65e4a68eaea13fb1a04cf6d7392d3589f370452e332707eba5f28d  Boumusic-Desktop-v2.1.0-windows-x64.zip
-1a1613673c2b7dd7886dd1292a4077a420821574d429352749851b74baf1d8be  Boumusic-2.1.0-x86_64.AppImage
-a462f78b5ecb85fdce35d835dce0b5513cf4c338447a1d453ef9fa6978f6dc2d  Boumusic-2.1.0-linux-x64.tar.gz
-2462f564f6f645c2e5591e8142f0d7bb254b26e7a14dfc07b1c80aa3ed05ec50  Boumusic-Linux-x64-v2.1.0.zip
+5e8565a7131ee00064f14f0b1892f82dadb2983f55ffab6930f7d9c08bcd15a3  Boumusic-2.2.0-Setup.exe
+f4fd7a31c733d4baf3a8dd3a2bdedf93de2d2206bd6f41a85703c06df74315cc  Boumusic-2.2.0.msi
+921cf53ab688c73eb1a89e3ead0506486e5462ead4ef07635e80cc51c7b351ef  Boumusic-Desktop-v2.2.0-windows-x64.zip
+5bb48dfed90c1970bfd1d38233c587f2fcc7c8a9ffbdd93b8c982d8c3e15afee  Boumusic-2.2.0-x86_64.AppImage
+8442e2205f836fb02fc733c41f5e48f76b532c02818960018b3c80b16efd1cb0  Boumusic-2.2.0-linux-x64.tar.gz
 ```
 
 ---
@@ -111,13 +130,14 @@ a462f78b5ecb85fdce35d835dce0b5513cf4c338447a1d453ef9fa6978f6dc2d  Boumusic-2.1.0
   * Streaming continuo y descarga con un clic.
 * 🗄️ **Soporte Nativo SMB2/SMB3 (Windows y Linux Samba)**:
   * Conéctate directamente a carpetas compartidas de red local a través del puerto 445 sin necesidad de montar unidades de red manuales.
-  * Streaming instantáneo sin esperas con extracción de carátulas y metadatos en directo.
+  * Streaming instantáneo, subida directa desde el descargador y borrado remoto con confirmación.
 * ☁️ **Protocolos de Almacenamiento Remoto (FTP / FTPS / WebDAV)**:
-  * Accede a tu música alojada en servidores NAS, Nextcloud, ownCloud o servidores FTP seguros con navegación jerárquica por carpetas.
-* ⚡ **Audio de Alta Fidelidad (Gapless & ReplayGain)**:
+  * Accede a tu música alojada en servidores NAS, Nextcloud, ownCloud o servidores FTP seguros con navegación jerárquica por carpetas, subida y borrado remoto.
+* ⚡ **Audio de Alta Fidelidad (Gapless, ReplayGain y FFmpeg)**:
   * **Gapless Playback Real**: transición instantánea de 0 milisegundos entre pistas consecutivas manteniendo la línea DAC abierta y pre-cargando el audio.
   * **Normalización ReplayGain / EBU R128**: lectura de etiquetas `REPLAYGAIN_TRACK_GAIN` y ajuste dinámico de volumen con limitador anti-clipping.
   * **Ecualizador de 5 Bandas**: filtros Biquad IIR de estudio paramétricos y refuerzo dinámico de graves (*Bass Boost*).
+  * **Soporte ampliado de formatos**: MP3, FLAC, WAV, OGG Vorbis nativos + M4A, AAC, Opus y WebM mediante fallback PCM con FFmpeg.
 * ⌨️ **Integración Nativa con el Sistema Operativo**:
   * **Teclas Multimedia Globales**: Reproducir, pausar, siguiente y anterior funcionan en segundo plano desde el teclado en Windows y Linux.
   * **Bandeja del Sistema (System Tray)**: Icono persistente en el área de notificación con tooltip dinámico y menú contextual rápido.
@@ -126,14 +146,16 @@ a462f78b5ecb85fdce35d835dce0b5513cf4c338447a1d453ef9fa6978f6dc2d  Boumusic-2.1.0
   * 7 temas predefinidos (*Cyberpunk*, *Midnight AMOLED*, *Neon Sunset*, *Emerald Matrix*, *Synthwave 80s*, *Solar Amber*, *Rose Gold*).
   * Paleta libre de colores primarios y secundarios, fondos base personalizados e imágenes propias de wallpaper con regulador de atenuación (*dimming*).
 * 📥 **Módulo de Búsqueda y Descarga**:
-  * Búsqueda multi-fuente de alta velocidad (Deezer, iTunes y fuentes abiertas) con carátulas en alta resolución y metadatos limpios.
-  * Guardado con un solo clic directamente a tus carpetas de red SMB, servidores FTP o biblioteca local.
+  * Soporta búsqueda por texto (Deezer, iTunes, YouTube), enlaces de **Spotify** (pista, álbum, playlist) y enlaces directos de **YouTube / YouTube Music**.
+  * Conversión automática a MP3 320 kbps con metadatos ID3v2 y guardado directo en biblioteca local, SMB, FTP o WebDAV.
+* 🗑️ **Gestión Completa de Biblioteca y Listas**:
+  * Borrado físico de canciones locales y remotas con confirmación segura, creación/edición de listas y eliminación de pistas de cualquier lista.
 * 🔄 **Sincronización Total con Boumusic Android (JSON & M3U8)**:
-  * Importa y exporta en un clic copias de seguridad de servidores remotos y listas universales M3U8.
+  * Importa y exporta en un clic copias de seguridad de servidores remotos (incluyendo Subsonic) y listas universales M3U8.
 * 🛡️ **Seguridad de Credenciales**:
   * Las contraseñas de servidores remotos se guardan cifradas (AES-GCM de 128 bits), evitando el almacenamiento en texto plano en disco.
-* 📦 **Distribución Autónoma para Linux (AppImage & Tarball)**:
-  * Empaquetado autónomo con JRE embebido; funciona en cualquier distribución Linux moderna sin configurar Java.
+* 📦 **Distribución Autónoma para Windows y Linux**:
+  * CI automatizado en GitHub Actions que compila y publica instaladores para Windows (`.exe`, `.msi`, `.zip`) y Linux (`.AppImage`, `.tar.gz`) con JRE embebido.
 
 ---
 
@@ -143,8 +165,8 @@ Requisitos: **JDK 17 o JDK 21**.
 
 ```bash
 # Clonar el repositorio
-git clone https://github.com/bouet21/Boumusic-Desktop.git
-cd Boumusic-Desktop
+git clone https://github.com/bouet21/Boumusic.git
+cd Boumusic
 
 # Ejecutar la aplicación
 ./gradlew run
@@ -159,25 +181,25 @@ cd Boumusic-Desktop
 
 Boumusic Desktop utiliza el plugin oficial de Compose Desktop con `jpackage`:
 
-* **Instalador ejecutable de Windows (`Setup.exe`)**:
+* **Instaladores de Windows (`Setup.exe` y `.msi`)**:
   ```powershell
-  .\gradlew packageExe
-  # Genera el instalador en build/compose/binaries/main/exe/Boumusic-2.0.1.exe
+  .\gradlew.bat packageExe packageMsi
+  # Genera los instaladores en build/compose/binaries/main/exe/ y build/compose/binaries/main/msi/
   ```
 * **Distribución completa autónoma del sistema operativo en curso**:
   ```powershell
-  .\gradlew createDistributable
+  .\gradlew.bat createDistributable
   # Genera la carpeta ejecutable lista en build/compose/binaries/main/app/Boumusic/
   ```
 * **Generación de AppImage para Linux (x86_64)**:
   ```bash
   ./scripts/build-linux-appimage.sh
-  # Genera Boumusic-2.0.1-x86_64.AppImage
+  # Genera Boumusic-2.2.0-x86_64.AppImage
   ```
 * **Generación de Tarball portable para Linux**:
   ```bash
   ./scripts/build-linux-tarball.sh
-  # Genera Boumusic-2.0.1-linux-x64.tar.gz
+  # Genera Boumusic-2.2.0-linux-x64.tar.gz
   ```
 
 ---
@@ -189,7 +211,8 @@ Boumusic Desktop utiliza el plugin oficial de Compose Desktop con `jpackage`:
 - [x] Reproducción Gapless continua sin pausas y normalización ReplayGain.
 - [x] Integración con teclas multimedia globales y bandeja del sistema.
 - [x] Almacenamiento seguro de credenciales con cifrado AES-GCM.
-- [x] Scripts de empaquetado autónomo AppImage y Tarball para Linux.
+- [x] Empaquetado automatizado en CI para Windows (EXE/MSI/ZIP) y Linux (AppImage/Tarball).
+- [x] Borrado de canciones locales y remotas con confirmación y descarga automática de FFmpeg.
 - [ ] Soporte para macOS (Apple Silicon y x86_64).
 - [ ] Control remoto LAN vía WebSocket desde Boumusic Android.
 
