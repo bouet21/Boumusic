@@ -76,7 +76,9 @@ class DesktopMusicViewModel(
     val historyManager: HistoryAndStatsManager = HistoryAndStatsManager()
 ) {
 
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val scope = CoroutineScope(
+        (if (java.awt.GraphicsEnvironment.isHeadless()) Dispatchers.Default else Dispatchers.Main) + SupervisorJob()
+    )
 
     private val _currentSection = MutableStateFlow(DesktopSection.LIBRARY)
     val currentSection: StateFlow<DesktopSection> = _currentSection.asStateFlow()
@@ -541,6 +543,13 @@ class DesktopMusicViewModel(
 
     fun deleteSong(song: Song, onResult: ((Result<Unit>) -> Unit)? = null) {
         scope.launch(Dispatchers.IO) {
+            val result = deleteSongNow(song)
+            onResult?.invoke(result)
+        }
+    }
+
+    suspend fun deleteSongNow(song: Song): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             deleteSongError.value = null
             // Detener reproducción primero para liberar cualquier handle abierto (crítico en Windows)
             val isCurrentPlaying = player.currentSong.value?.let { cur ->
@@ -556,40 +565,35 @@ class DesktopMusicViewModel(
                 if (config == null) {
                     val err = "No se encontró el servidor remoto para borrar esta canción"
                     deleteSongError.value = err
-                    onResult?.invoke(Result.failure(Exception(err)))
-                    return@launch
+                    return@withContext Result.failure(Exception(err))
                 }
                 val res = ftpManager.deleteSong(config, song.remotePath)
                 if (res.isFailure) {
                     val err = res.exceptionOrNull()?.message ?: "Error al borrar canción remota"
                     deleteSongError.value = err
-                    onResult?.invoke(Result.failure(Exception(err)))
-                    return@launch
+                    return@withContext Result.failure(Exception(err))
                 }
                 // Actualizar explorador remoto si estamos viendo ese servidor
                 _serverItems.update { items -> items.filterNot { it.path == song.remotePath } }
             } else {
-                val deleted = withContext(Dispatchers.IO) {
-                    val file = File(song.path)
-                    if (!file.exists()) {
-                        true
-                    } else {
-                        var ok = file.delete()
-                        if (!ok) {
-                            // Breve reintento por si Windows aún estaba cerrando el stream de audio
-                            Thread.sleep(150)
-                            ok = file.delete()
-                        }
-                        ok
+                val file = File(song.path)
+                val deleted = if (!file.exists()) {
+                    true
+                } else {
+                    var ok = file.delete()
+                    if (!ok) {
+                        // Breve reintento por si Windows aún estaba cerrando el stream de audio
+                        Thread.sleep(150)
+                        ok = file.delete()
                     }
+                    ok
                 }
                 if (!deleted) {
-                    val err = "No se pudo borrar el archivo '${File(song.path).name}'. Comprueba que no esté en uso ni protegido."
+                    val err = "No se pudo borrar el archivo '${file.name}'. Comprueba que no esté en uso ni protegido."
                     deleteSongError.value = err
-                    onResult?.invoke(Result.failure(Exception(err)))
-                    return@launch
+                    return@withContext Result.failure(Exception(err))
                 }
-                val updatedCache = withContext(Dispatchers.IO) { repository.removeCachedSong(song.path) }
+                val updatedCache = repository.removeCachedSong(song.path)
                 _songs.update { list ->
                     val filtered = list.filterNot { it.path.equals(song.path, ignoreCase = true) }
                     if (filtered.isEmpty() && updatedCache.isNotEmpty()) updatedCache else filtered
@@ -625,7 +629,11 @@ class DesktopMusicViewModel(
                 _selectedPlaylist.value = updatedPlaylists.firstOrNull { it.id == sel.id }
             }
 
-            onResult?.invoke(Result.success(Unit))
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            val err = t.message ?: "Error inesperado al borrar la canción"
+            deleteSongError.value = err
+            Result.failure(t)
         }
     }
 

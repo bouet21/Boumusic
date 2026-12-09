@@ -598,18 +598,14 @@ class DesktopMusicTest {
         )
 
         val vm = com.boumusic.desktop.viewmodel.DesktopMusicViewModel()
-        val latch = java.util.concurrent.CountDownLatch(1)
-        var deleteResult: Result<Unit>? = null
         try {
             vm.addToQueue(song)
             assertEquals(1, vm.playbackQueue.value.size)
 
-            vm.deleteSong(song) { res ->
-                deleteResult = res
-                latch.countDown()
+            val deleteResult = kotlinx.coroutines.runBlocking {
+                vm.deleteSongNow(song)
             }
-            assertTrue("deleteSong debe completarse a tiempo", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            assertTrue("deleteSong debe devolver éxito", deleteResult?.isSuccess == true)
+            assertTrue("deleteSong debe devolver éxito: ${deleteResult.exceptionOrNull()}", deleteResult.isSuccess)
             assertFalse("El archivo local debe haberse borrado del disco", tempFile.exists())
             assertTrue("La canción borrada debe eliminarse de la cola", vm.playbackQueue.value.isEmpty())
         } finally {

@@ -19,13 +19,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew and scripts
         run: |
@@ -33,7 +33,7 @@ jobs:
           chmod +x scripts/*.sh
 
       - name: Run Tests
-        run: ./gradlew test
+        run: ./gradlew test -Djava.awt.headless=true
 
       - name: Build Linux Tarball & AppImage
         env:
@@ -62,13 +62,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Ensure WiX 3 is on PATH for jpackage
         shell: pwsh

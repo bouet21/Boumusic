@@ -105,3 +105,12 @@ compose.desktop {
 tasks.withType<Jar> {
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
 }
+
+tasks.test {
+    System.getProperty("java.awt.headless")?.let { systemProperty("java.awt.headless", it) }
+    testLogging {
+        events("failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = true
+    }
+}
