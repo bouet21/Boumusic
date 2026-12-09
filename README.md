@@ -9,7 +9,7 @@
 
 **Boumusic Desktop** es un reproductor de música moderno y de alta fidelidad para ordenador (Windows y Linux) creado desde cero con **Compose Multiplatform (Kotlin)**. Ha sido diseñado para amantes de la música local, audiófilos y self-hosters que buscan una experiencia fluida, estética ciberpunk personalizable, cero publicidad, integración con el sistema operativo y conexión nativa a servidores **Subsonic / Navidrome / Jellyfin**, carpetas **SMB (Windows y Samba)** y servidores en la nube.
 
-> 📱 **¿Buscas la versión móvil?** Visita el repositorio oficial de **[Boumusic Android (`bouet21/Boumusic-old`)](https://github.com/bouet21/Boumusic-old)** (compatible con Android 7–17).
+> 📱 **¿Buscas la versión móvil?** Visita el repositorio oficial de **[Boumusic Android (`bouet21/Boumusic-mobile`)](https://github.com/bouet21/Boumusic-mobile)** (compatible con Android 7–17).
 
 ---
 
