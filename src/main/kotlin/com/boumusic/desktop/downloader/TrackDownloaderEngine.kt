@@ -4,14 +4,18 @@ import com.boumusic.desktop.data.MusicRepository
 import com.boumusic.desktop.ftp.FtpManager
 import com.boumusic.desktop.model.Song
 import com.boumusic.desktop.smb.SmbManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
+import java.util.zip.GZIPInputStream
 
 class TrackDownloaderEngine(
     private val repository: MusicRepository,
@@ -26,11 +30,22 @@ class TrackDownloaderEngine(
     private val ytdlpName = if (isWindows) "yt-dlp.exe" else "yt-dlp"
     private val ffmpegName = if (isWindows) "ffmpeg.exe" else "ffmpeg"
 
+    private val activeProcesses = ConcurrentHashMap<String, Process>()
+    private val binaryInstallLock = Any()
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    fun cancelTask(taskId: String) {
+        activeProcesses.remove(taskId)?.let { proc ->
+            try {
+                proc.destroyForcibly()
+            } catch (_: Exception) {}
+        }
+    }
 
     private fun getAppDirectory(): File? {
         return try {
@@ -59,12 +74,12 @@ class TrackDownloaderEngine(
             File(binDir, ytdlpName)
         )
         for (c in candidates) {
-            if (c.exists() && (isWindows || c.canExecute())) return c
+            if (c.exists() && c.length() > 1024 && (isWindows || c.canExecute())) return c
         }
         val pathDirs = System.getenv("PATH")?.split(File.pathSeparator) ?: emptyList()
         for (dir in pathDirs) {
             val f = File(dir, ytdlpName)
-            if (f.exists() && (isWindows || f.canExecute())) return f
+            if (f.exists() && f.length() > 1024 && (isWindows || f.canExecute())) return f
         }
         return File(binDir, ytdlpName)
     }
@@ -85,175 +100,312 @@ class TrackDownloaderEngine(
             File(binDir, ffmpegName)
         )
         for (c in candidates) {
-            if (c.exists() && (isWindows || c.canExecute())) return c
+            if (c.exists() && c.length() > 1024 && (isWindows || c.canExecute())) return c
         }
         val pathDirs = System.getenv("PATH")?.split(File.pathSeparator) ?: emptyList()
         for (dir in pathDirs) {
             val f = File(dir, ffmpegName)
-            if (f.exists() && (isWindows || f.canExecute())) return f
+            if (f.exists() && f.length() > 1024 && (isWindows || f.canExecute())) return f
         }
         return File(binDir, ffmpegName)
+    }
+
+    internal fun sanitizeFilename(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd('.', ' ')
+        return cleaned.take(120).trimEnd('.', ' ').ifBlank { "track_${System.currentTimeMillis()}" }
     }
 
     private val progressPattern = Pattern.compile("\\[download\\]\\s+([0-9.]+)%\\s+of")
 
     /**
-     * Descarga la pista y la guarda directamente en el destino (Local, SMB o FTP).
+     * Descarga la pista y la guarda directamente en el destino (Local, SMB, FTP o WebDAV).
      */
     suspend fun executeDownload(
         task: DownloadTask,
         onUpdate: (DownloadTask) -> Unit
     ): Result<File?> = withContext(Dispatchers.IO) {
         val track = task.track
-        val sanitizedBaseName = "${track.title} - ${track.artist}".replace(Regex("[\\\\/:*?\"<>|]"), "_")
-
-        onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Buscando mejor fuente de audio..."))
-
-        // =========================================================================
-        // 1. INTENTO DE DESCARGA DIRECTA DE ALTA FIDELIDAD (JioSaavn CDN 320/160kbps)
-        // Rápido, sin dependencias externas de ffmpeg ni bloqueos de Cloudflare.
-        // =========================================================================
-        try {
-            val directStream = HighFidelityAudioResolver.resolveDirectStream(track.artist, track.title)
-            if (directStream != null) {
-                onUpdate(task.copy(stage = DownloadStage.DOWNLOADING, statusMessage = "Descargando stream de alta fidelidad (320kbps)...", progress = 0.05f))
-                val targetExt = if (directStream.streamUrl.endsWith(".mp4") || directStream.streamUrl.endsWith(".m4a")) "m4a" else "mp3"
-                val outFile = File(tempDir, "$sanitizedBaseName.$targetExt")
-
-                val downloaded = downloadHttpStream(directStream.streamUrl, directStream.fallbackUrl, outFile) { progress ->
-                    onUpdate(
-                        task.copy(
-                            stage = DownloadStage.DOWNLOADING,
-                            progress = 0.05f + (progress * 0.90f),
-                            statusMessage = "Descargando: ${(progress * 100).toInt()}%"
-                        )
-                    )
-                }
-
-                if (downloaded && outFile.exists() && outFile.length() > 1024) {
-                    return@withContext finalizeDownload(task, outFile, onUpdate)
-                }
-            }
-        } catch (_: Exception) {}
-
-        // =========================================================================
-        // 2. FALLBACK A MOTOR YT-DLP (YouTube Music / YouTube)
-        // =========================================================================
-        var ytdlp = getYtDlpBinary()
-        if (!ytdlp.exists()) {
-            onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Descargando motor de extracción..."))
-            ytdlp = autoDownloadYtDlp() ?: getYtDlpBinary()
-            if (!ytdlp.exists()) {
-                val err = "Motor yt-dlp no encontrado en ${ytdlp.absolutePath}"
-                onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
-                return@withContext Result.failure(Exception(err))
-            }
+        val sanitizedBaseName = sanitizeFilename("${track.title} - ${track.artist}")
+        // Directorio temporal aislado por tarea para evitar colisiones entre descargas paralelas
+        val taskTempDir = File(tempDir, task.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")).apply { mkdirs() }
+        var ffmpeg = getFfmpegBinary()
+        if (!ffmpeg.exists() || ffmpeg.length() <= 1024) {
+            onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Preparando motor FFmpeg (solo la primera vez)..."))
+            ffmpeg = autoDownloadFfmpeg() ?: getFfmpegBinary()
         }
-
-        val ffmpeg = getFfmpegBinary()
-        val outTemplate = "${tempDir.absolutePath}${File.separator}$sanitizedBaseName.%(ext)s"
-
-        // Limpiar archivos temporales previos o parciales que puedan bloquear la descarga
-        try {
-            tempDir.listFiles()?.forEach { f ->
-                if (f.name.startsWith(sanitizedBaseName)) {
-                    f.delete()
-                }
-            }
-        } catch (_: Exception) {}
-
-        onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Localizando stream en YouTube..."))
-
-        val cleanArtist = java.text.Normalizer.normalize(track.artist, java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-        val cleanTitle = java.text.Normalizer.normalize(track.title, java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-
-        val targetQuery = if (track.spotifyUrl.startsWith("http") && (track.spotifyUrl.contains("youtube.com") || track.spotifyUrl.contains("youtu.be"))) {
-            track.spotifyUrl
-        } else {
-            "ytsearch1:$cleanArtist - $cleanTitle audio"
-        }
-
-        val cmd = mutableListOf(
-            ytdlp.absolutePath,
-            "--no-playlist",
-            "--force-overwrites",
-            "--no-continue",
-            "--no-cache-dir",
-            "--extractor-args", "youtube:player_client=android,web",
-            "--output", outTemplate
-        )
-
-        if (ffmpeg.exists()) {
-            // Si hay ffmpeg, extraer y convertir a MP3 limpio Y añadir metadatos ID3
-            cmd.add("--add-metadata")
-            cmd.addAll(listOf("--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"))
-            cmd.add("--ffmpeg-location")
-            cmd.add(ffmpeg.parentFile?.absolutePath ?: ffmpeg.absolutePath)
-        } else {
-            // Si NO hay ffmpeg, descargar stream nativo M4A/AAC sin requerir conversión ni invocar postprocesador ffmpeg
-            cmd.addAll(listOf("-f", "ba[ext=m4a]/ba/b"))
-        }
-
-        cmd.add(targetQuery)
+        val hasFfmpeg = ffmpeg.exists() && ffmpeg.length() > 1024
 
         try {
-            val pb = ProcessBuilder(cmd)
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
+            onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Buscando mejor fuente de audio..."))
 
-            onUpdate(task.copy(stage = DownloadStage.DOWNLOADING, statusMessage = "Descargando stream de audio..."))
+            // =========================================================================
+            // 1. INTENTO DE DESCARGA DIRECTA DE ALTA FIDELIDAD (verificada por coincidencia)
+            // Solo si NO es un enlace directo de YouTube
+            // =========================================================================
+            val isDirectYouTube = track.spotifyUrl.contains("youtube.com", ignoreCase = true) ||
+                track.spotifyUrl.contains("youtu.be", ignoreCase = true)
 
-            val outputBuffer = ArrayDeque<String>(35)
-            val reader = proc.inputStream.bufferedReader(Charsets.UTF_8)
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                val l = line ?: break
-                if (outputBuffer.size >= 35) outputBuffer.removeFirst()
-                outputBuffer.addLast(l)
+            if (!isDirectYouTube) {
+                try {
+                    val directStream = HighFidelityAudioResolver.resolveDirectStream(track.artist, track.title)
+                    if (directStream != null) {
+                        onUpdate(task.copy(stage = DownloadStage.DOWNLOADING, statusMessage = "Descargando audio de alta fidelidad...", progress = 0.05f))
+                        val targetExt = if (directStream.streamUrl.endsWith(".mp4") || directStream.streamUrl.endsWith(".m4a")) "m4a" else "mp3"
+                        val rawOutFile = File(taskTempDir, "$sanitizedBaseName.$targetExt")
 
-                val m = progressPattern.matcher(l)
-                if (m.find()) {
-                    val pct = m.group(1).toFloatOrNull() ?: 0f
-                    val normalized = (pct / 100f).coerceIn(0f, 0.95f)
-                    onUpdate(
-                        task.copy(
-                            stage = DownloadStage.DOWNLOADING,
-                            progress = normalized,
-                            statusMessage = "Descargando: %.1f%%".format(pct)
-                        )
-                    )
+                        val downloaded = downloadHttpStream(directStream.streamUrl, directStream.fallbackUrl, rawOutFile) { progress ->
+                            onUpdate(
+                                task.copy(
+                                    stage = DownloadStage.DOWNLOADING,
+                                    progress = 0.05f + (progress * 0.85f),
+                                    statusMessage = "Descargando: ${(progress * 100).toInt()}%"
+                                )
+                            )
+                        }
+
+                        if (downloaded && rawOutFile.exists() && rawOutFile.length() > 1024) {
+                            val playableFile = if (hasFfmpeg && !rawOutFile.extension.equals("mp3", ignoreCase = true)) {
+                                onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.92f, statusMessage = "Convirtiendo a MP3 (320kbps)..."))
+                                convertToMp3WithMetadata(task.id, ffmpeg, rawOutFile, File(taskTempDir, "$sanitizedBaseName.mp3"), track) ?: rawOutFile
+                            } else {
+                                rawOutFile
+                            }
+                            return@withContext finalizeDownload(task, playableFile, onUpdate)
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {}
+            }
+
+            // =========================================================================
+            // 2. FALLBACK A MOTOR YT-DLP (YouTube Music / YouTube)
+            // =========================================================================
+            var ytdlp = getYtDlpBinary()
+            if (!ytdlp.exists() || ytdlp.length() <= 1024) {
+                onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Descargando motor yt-dlp..."))
+                ytdlp = autoDownloadYtDlp() ?: getYtDlpBinary()
+                if (!ytdlp.exists() || ytdlp.length() <= 1024) {
+                    val err = "Motor yt-dlp no encontrado en ${ytdlp.absolutePath}"
+                    onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
+                    return@withContext Result.failure(Exception(err))
                 }
             }
 
-            val exitCode = proc.waitFor()
-            if (exitCode != 0) {
-                val errorDetail = outputBuffer.findLast { it.contains("ERROR:", ignoreCase = true) }
-                    ?: outputBuffer.lastOrNull { it.isNotBlank() }
-                    ?: "código $exitCode"
-                val err = "Error en extractor de audio: $errorDetail"
-                onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
-                return@withContext Result.failure(Exception(err))
+            val outTemplate = "${taskTempDir.absolutePath}${File.separator}$sanitizedBaseName.%(ext)s"
+            onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, statusMessage = "Localizando stream en YouTube..."))
+
+            val cleanArtist = Normalizer.normalize(track.artist, Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            val cleanTitle = Normalizer.normalize(track.title, Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+
+            val targetQuery = if (isDirectYouTube && track.spotifyUrl.startsWith("http")) {
+                track.spotifyUrl
+            } else {
+                val queryText = if (cleanArtist.equals("Desconocido", ignoreCase = true) || cleanArtist.isBlank()) {
+                    "$cleanTitle audio"
+                } else {
+                    "$cleanArtist - $cleanTitle audio"
+                }
+                "ytsearch1:$queryText"
             }
 
-            // Buscar el archivo generado en tempDir
-            val generatedFile = File(tempDir, "$sanitizedBaseName.mp3").takeIf { it.exists() }
-                ?: File(tempDir, "$sanitizedBaseName.m4a").takeIf { it.exists() }
-                ?: File(tempDir, "$sanitizedBaseName.mp4").takeIf { it.exists() }
-                ?: tempDir.listFiles()?.firstOrNull { it.name.startsWith(sanitizedBaseName) && it.extension.lowercase() in setOf("mp3", "m4a", "mp4", "opus", "webm") }
+            // Intentar primero con clientes por defecto de yt-dlp y, si falla, reintentar con ios,web
+            val attemptArgs = listOf(
+                emptyList(),
+                listOf("--extractor-args", "youtube:player_client=ios,web")
+            )
+
+            var lastError = "Error desconocido en yt-dlp"
+            var generatedFile: File? = null
+
+            for ((attemptIdx, extraArgs) in attemptArgs.withIndex()) {
+                if (attemptIdx > 0) {
+                    taskTempDir.listFiles()?.forEach { it.delete() }
+                    onUpdate(task.copy(stage = DownloadStage.SEARCHING_STREAM, progress = 0.05f, statusMessage = "Reintentando extracción de audio..."))
+                }
+
+                val cmd = mutableListOf(
+                    ytdlp.absolutePath,
+                    "--no-playlist",
+                    "--force-overwrites",
+                    "--no-continue",
+                    "--no-cache-dir",
+                    "--socket-timeout", "20",
+                    "--retries", "2",
+                    "--output", outTemplate
+                )
+                cmd.addAll(extraArgs)
+
+                if (hasFfmpeg) {
+                    cmd.addAll(listOf("--add-metadata", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"))
+                    cmd.add("--ffmpeg-location")
+                    cmd.add(ffmpeg.parentFile?.absolutePath ?: ffmpeg.absolutePath)
+                } else {
+                    cmd.addAll(listOf("-f", "ba[ext=m4a]/ba/b"))
+                }
+                cmd.add(targetQuery)
+
+                val result = runYtDlpAttempt(task, cmd, onUpdate)
+                if (result.first == 0) {
+                    generatedFile = findGeneratedAudioFile(taskTempDir, sanitizedBaseName)
+                    if (generatedFile != null && generatedFile.exists() && generatedFile.length() > 1024) {
+                        break
+                    } else {
+                        lastError = "No se generó el archivo de audio"
+                    }
+                } else {
+                    lastError = result.second
+                }
+            }
 
             if (generatedFile == null || !generatedFile.exists() || generatedFile.length() < 1024) {
-                val err = "No se generó el archivo de audio"
+                val err = "Error en extractor de audio: $lastError"
                 onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
                 return@withContext Result.failure(Exception(err))
             }
 
             return@withContext finalizeDownload(task, generatedFile, onUpdate)
+        } catch (ce: CancellationException) {
+            cancelTask(task.id)
+            throw ce
         } catch (t: Throwable) {
             val err = "Excepción en descarga: ${t.message}"
             onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
             return@withContext Result.failure(t)
+        } finally {
+            activeProcesses.remove(task.id)
+            try { taskTempDir.deleteRecursively() } catch (_: Exception) {}
+        }
+    }
+
+    private fun findGeneratedAudioFile(dir: File, sanitizedBaseName: String): File? {
+        val preferredExts = listOf("mp3", "m4a", "mp4", "ogg", "opus", "webm", "flac", "wav")
+        for (ext in preferredExts) {
+            val exact = File(dir, "$sanitizedBaseName.$ext")
+            if (exact.exists() && exact.length() > 1024) return exact
+        }
+        return dir.listFiles()?.firstOrNull {
+            it.isFile && it.extension.lowercase() in preferredExts && it.length() > 1024
+        }
+    }
+
+    private fun runYtDlpAttempt(
+        task: DownloadTask,
+        cmd: List<String>,
+        onUpdate: (DownloadTask) -> Unit
+    ): Pair<Int, String> {
+        val pb = ProcessBuilder(cmd)
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        activeProcesses[task.id] = proc
+
+        onUpdate(task.copy(stage = DownloadStage.DOWNLOADING, statusMessage = "Descargando stream de audio..."))
+
+        val outputBuffer = ArrayDeque<String>(40)
+        try {
+            proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val l = line ?: break
+                    if (outputBuffer.size >= 40) outputBuffer.removeFirst()
+                    outputBuffer.addLast(l)
+
+                    val m = progressPattern.matcher(l)
+                    if (m.find()) {
+                        val pct = m.group(1).toFloatOrNull() ?: 0f
+                        val normalized = (pct / 100f).coerceIn(0f, 0.94f)
+                        onUpdate(
+                            task.copy(
+                                stage = DownloadStage.DOWNLOADING,
+                                progress = normalized,
+                                statusMessage = "Descargando: %.1f%%".format(pct)
+                            )
+                        )
+                    } else if (l.contains("[ExtractAudio]", ignoreCase = true) ||
+                        l.contains("[Metadata]", ignoreCase = true) ||
+                        l.contains("[ffmpeg]", ignoreCase = true)
+                    ) {
+                        onUpdate(
+                            task.copy(
+                                stage = DownloadStage.CONVERTING,
+                                progress = 0.95f,
+                                statusMessage = "Convirtiendo a MP3..."
+                            )
+                        )
+                    }
+                }
+            }
+
+            val finished = proc.waitFor(180, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return -1 to "Tiempo de espera agotado (timeout 180s)"
+            }
+            val exitCode = proc.exitValue()
+            if (exitCode == 0) return 0 to ""
+
+            val errorDetail = outputBuffer.findLast { it.contains("ERROR:", ignoreCase = true) }
+                ?: outputBuffer.lastOrNull { it.isNotBlank() }
+                ?: "código $exitCode"
+            return exitCode to errorDetail
+        } finally {
+            activeProcesses.remove(task.id)
+            if (proc.isAlive) {
+                try { proc.destroyForcibly() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun convertToMp3WithMetadata(
+        taskId: String,
+        ffmpeg: File,
+        inputFile: File,
+        outputFile: File,
+        track: DownloadTrackItem
+    ): File? {
+        return try {
+            val cmd = mutableListOf(
+                ffmpeg.absolutePath,
+                "-y",
+                "-i", inputFile.absolutePath,
+                "-vn",
+                "-codec:a", "libmp3lame",
+                "-b:a", "320k",
+                "-id3v2_version", "3",
+                "-metadata", "title=${track.title}",
+                "-metadata", "artist=${track.artist}"
+            )
+            if (track.album.isNotBlank()) {
+                cmd.addAll(listOf("-metadata", "album=${track.album}"))
+            }
+            cmd.add(outputFile.absolutePath)
+
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            activeProcesses[taskId] = proc
+            // Drenar stdout/stderr para evitar deadlocks en el buffer del proceso
+            proc.inputStream.bufferedReader().use { it.readText() }
+            val finished = proc.waitFor(120, TimeUnit.SECONDS)
+            activeProcesses.remove(taskId)
+            if (!finished) {
+                proc.destroyForcibly()
+                return null
+            }
+            if (proc.exitValue() == 0 && outputFile.exists() && outputFile.length() > 1024) {
+                inputFile.delete()
+                outputFile
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -263,7 +415,7 @@ class TrackDownloaderEngine(
         onUpdate: (DownloadTask) -> Unit
     ): Result<File?> = withContext(Dispatchers.IO) {
         val track = task.track
-        onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.96f, statusMessage = "Procesando metadatos..."))
+        onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.96f, statusMessage = "Guardando archivo..."))
 
         // 1. Destino LOCAL
         if (task.destination.type == DestinationType.LOCAL) {
@@ -273,7 +425,6 @@ class TrackDownloaderEngine(
 
             if (destFile.canonicalPath != generatedFile.canonicalPath) {
                 generatedFile.copyTo(destFile, overwrite = true)
-                generatedFile.delete()
             }
 
             val newSong = Song(
@@ -287,10 +438,7 @@ class TrackDownloaderEngine(
                 fileSize = destFile.length()
             )
 
-            val current = repository.loadCachedSongs().toMutableList()
-            current.removeAll { it.path == destFile.absolutePath }
-            current.add(0, newSong)
-            repository.saveCachedSongs(current)
+            repository.upsertCachedSong(newSong)
 
             onUpdate(
                 task.copy(
@@ -310,28 +458,39 @@ class TrackDownloaderEngine(
             onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
             return@withContext Result.failure(Exception(err))
         }
+        if (serverConfig.isSubsonic) {
+            val err = "Subsonic/Navidrome es de solo lectura y no admite subidas directas"
+            onUpdate(task.copy(stage = DownloadStage.ERROR, error = err, statusMessage = err))
+            return@withContext Result.failure(Exception(err))
+        }
 
         onUpdate(task.copy(stage = DownloadStage.UPLOADING, progress = 0.97f, statusMessage = "Subiendo a ${serverConfig.name}..."))
 
-        val remoteDir = task.destination.remoteSubPath.ifBlank { "/" }
+        val remoteDir = if (serverConfig.isSmb) {
+            // Para SMB ya nos conectamos al share (cleanSmbShare); remoteSubPath "" significa raíz del share
+            task.destination.remoteSubPath
+        } else {
+            task.destination.remoteSubPath.ifBlank { "/" }
+        }
+
         val uploadRes = if (serverConfig.isSmb) {
             smbManager.uploadFile(serverConfig, remoteDir, generatedFile) { p ->
                 onUpdate(task.copy(stage = DownloadStage.UPLOADING, progress = 0.97f + (p * 0.03f), statusMessage = "Subiendo a SMB: ${(p * 100).toInt()}%"))
             }
         } else {
+            val proto = if (serverConfig.isWebDav) "WebDAV" else "FTP"
             ftpManager.uploadSong(serverConfig, remoteDir, generatedFile) { p ->
-                onUpdate(task.copy(stage = DownloadStage.UPLOADING, progress = 0.97f + (p * 0.03f), statusMessage = "Subiendo a FTP: ${(p * 100).toInt()}%"))
+                onUpdate(task.copy(stage = DownloadStage.UPLOADING, progress = 0.97f + (p * 0.03f), statusMessage = "Subiendo a $proto: ${(p * 100).toInt()}%"))
             }
         }
 
-        generatedFile.delete()
-
         if (uploadRes.isSuccess) {
+            val shownPath = if (serverConfig.isSmb) "\\\\${serverConfig.host}\\${serverConfig.cleanSmbShare}" else remoteDir
             onUpdate(
                 task.copy(
                     stage = DownloadStage.COMPLETED,
                     progress = 1.0f,
-                    statusMessage = "Subido con éxito a ${serverConfig.name} ($remoteDir)"
+                    statusMessage = "Subido con éxito a ${serverConfig.name} ($shownPath)"
                 )
             )
             return@withContext Result.success(null)
@@ -348,44 +507,46 @@ class TrackDownloaderEngine(
         destFile: File,
         onProgress: (Float) -> Unit
     ): Boolean {
-        val urls = listOf(primaryUrl, fallbackUrl).distinct()
+        val urls = listOf(primaryUrl, fallbackUrl).filter { it.isNotBlank() }.distinct()
         for (u in urls) {
             try {
                 val req = Request.Builder()
                     .url(u)
                     .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                     .build()
-                val resp = httpClient.newCall(req).execute()
-                if (resp.isSuccessful && resp.body != null) {
-                    val body = resp.body!!
-                    val total = body.contentLength()
-                    val inStream = body.byteStream()
-                    val outStream = FileOutputStream(destFile)
-                    inStream.use { inp ->
-                        outStream.use { outp ->
-                            val buf = ByteArray(32 * 1024)
-                            var read: Int
-                            var written = 0L
-                            while (inp.read(buf).also { read = it } != -1) {
-                                outp.write(buf, 0, read)
-                                written += read
-                                if (total > 0) {
-                                    onProgress(written.toFloat() / total)
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful && resp.body != null) {
+                        val body = resp.body!!
+                        val total = body.contentLength()
+                        body.byteStream().use { inp ->
+                            FileOutputStream(destFile).use { outp ->
+                                val buf = ByteArray(32 * 1024)
+                                var read: Int
+                                var written = 0L
+                                while (inp.read(buf).also { read = it } != -1) {
+                                    outp.write(buf, 0, read)
+                                    written += read
+                                    if (total > 0) {
+                                        onProgress(written.toFloat() / total)
+                                    }
                                 }
                             }
                         }
+                        if (destFile.exists() && destFile.length() > 1024) return true
                     }
-                    resp.close()
-                    if (destFile.exists() && destFile.length() > 1024) return true
-                } else {
-                    resp.close()
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                try { destFile.delete() } catch (_: Exception) {}
+            }
         }
         return false
     }
 
-    private fun autoDownloadYtDlp(): File? {
+    private fun autoDownloadYtDlp(): File? = synchronized(binaryInstallLock) {
+        val existing = getYtDlpBinary()
+        if (existing.exists() && existing.length() > 1024 && (isWindows || existing.canExecute())) {
+            return existing
+        }
         try {
             val downloadUrl = if (isWindows) {
                 "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
@@ -393,25 +554,76 @@ class TrackDownloaderEngine(
                 "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
             }
             val req = Request.Builder().url(downloadUrl).build()
-            val resp = httpClient.newCall(req).execute()
-            if (resp.isSuccessful && resp.body != null) {
-                val target = File(binDir, ytdlpName)
-                target.parentFile?.mkdirs()
-                resp.body!!.byteStream().use { input ->
-                    target.outputStream().use { output ->
-                        input.copyTo(output)
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful && resp.body != null) {
+                    val target = File(binDir, ytdlpName)
+                    val tmpTarget = File(binDir, "$ytdlpName.tmp")
+                    target.parentFile?.mkdirs()
+                    resp.body!!.byteStream().use { input ->
+                        tmpTarget.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (tmpTarget.length() > 1024) {
+                        if (target.exists()) target.delete()
+                        tmpTarget.renameTo(target)
+                        target.setExecutable(true)
+                        if (!isWindows) {
+                            try {
+                                Runtime.getRuntime().exec(arrayOf("chmod", "+x", target.absolutePath)).waitFor()
+                            } catch (_: Exception) {}
+                        }
+                        return target
+                    } else {
+                        tmpTarget.delete()
                     }
                 }
-                resp.close()
-                target.setExecutable(true)
-                if (!isWindows) {
-                    try {
-                        Runtime.getRuntime().exec(arrayOf("chmod", "+x", target.absolutePath)).waitFor()
-                    } catch (_: Exception) {}
-                }
-                return target
             }
-            resp.close()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return null
+    }
+
+    private fun autoDownloadFfmpeg(): File? = synchronized(binaryInstallLock) {
+        val existing = getFfmpegBinary()
+        if (existing.exists() && existing.length() > 1024 && (isWindows || existing.canExecute())) {
+            return existing
+        }
+        try {
+            val arch = System.getProperty("os.arch", "").lowercase()
+            val assetName = when {
+                isWindows -> "ffmpeg-win32-x64.gz"
+                arch.contains("aarch64") || arch.contains("arm64") -> "ffmpeg-linux-arm64.gz"
+                else -> "ffmpeg-linux-x64.gz"
+            }
+            val downloadUrl = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/$assetName"
+            val req = Request.Builder().url(downloadUrl).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful && resp.body != null) {
+                    val target = File(binDir, ffmpegName)
+                    val tmpTarget = File(binDir, "$ffmpegName.tmp")
+                    target.parentFile?.mkdirs()
+                    GZIPInputStream(resp.body!!.byteStream()).use { gzipIn ->
+                        tmpTarget.outputStream().use { output ->
+                            gzipIn.copyTo(output)
+                        }
+                    }
+                    if (tmpTarget.length() > 1024 * 1024) {
+                        if (target.exists()) target.delete()
+                        tmpTarget.renameTo(target)
+                        target.setExecutable(true)
+                        if (!isWindows) {
+                            try {
+                                Runtime.getRuntime().exec(arrayOf("chmod", "+x", target.absolutePath)).waitFor()
+                            } catch (_: Exception) {}
+                        }
+                        return target
+                    } else {
+                        tmpTarget.delete()
+                    }
+                }
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         }

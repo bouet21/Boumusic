@@ -43,6 +43,7 @@ object BackupManager {
             o.put("webDavPath", c.webDavPath)
             o.put("isSmb", c.isSmb)
             o.put("smbShare", c.smbShare)
+            o.put("isSubsonic", c.isSubsonic)
             serversArr.put(o)
         }
         root.put("servers", serversArr)
@@ -106,7 +107,8 @@ object BackupManager {
                         isWebDav = o.optBoolean("isWebDav", false),
                         webDavPath = o.optString("webDavPath", "/"),
                         isSmb = o.optBoolean("isSmb", false),
-                        smbShare = o.optString("smbShare", "")
+                        smbShare = o.optString("smbShare", ""),
+                        isSubsonic = o.optBoolean("isSubsonic", false)
                     )
                 )
             }

@@ -5,6 +5,7 @@ import com.boumusic.desktop.model.FtpItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +15,8 @@ import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.StringReader
 import java.net.URLDecoder
@@ -33,6 +36,22 @@ class WebDavManager {
         return "$scheme://${config.host}$portPart"
     }
 
+    private fun buildEncodedUrl(config: FtpConfig, remotePath: String, trailingSlash: Boolean = false): HttpUrl {
+        val scheme = if (config.isFtps || config.port == 443) "https" else "http"
+        val builder = HttpUrl.Builder()
+            .scheme(scheme)
+            .host(config.host.trim())
+            .port(config.port)
+        val segments = remotePath.split("/").filter { it.isNotEmpty() }
+        for (seg in segments) {
+            builder.addPathSegment(seg)
+        }
+        if (trailingSlash || segments.isEmpty()) {
+            builder.addPathSegment("")
+        }
+        return builder.build()
+    }
+
     private fun addAuth(requestBuilder: Request.Builder, config: FtpConfig) {
         val user = config.username.trim()
         if (user.isNotBlank() && !user.equals("anonymous", ignoreCase = true)) {
@@ -42,7 +61,7 @@ class WebDavManager {
 
     suspend fun testConnection(config: FtpConfig): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            val url = buildBaseUrl(config) + (config.webDavPath.ifBlank { "/" })
+            val url = buildEncodedUrl(config, config.webDavPath.ifBlank { "/" }, trailingSlash = true)
             val propfindXml = """
                 <?xml version="1.0" encoding="utf-8" ?>
                 <D:propfind xmlns:D="DAV:">
@@ -56,10 +75,10 @@ class WebDavManager {
                 .header("Depth", "0")
 
             addAuth(reqBuilder, config)
-            val response = client.newCall(reqBuilder.build()).execute()
-            val ok = response.isSuccessful || response.code == 207
-            response.close()
-            Result.success(ok)
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val ok = response.isSuccessful || response.code == 207
+                Result.success(ok)
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -68,7 +87,7 @@ class WebDavManager {
     suspend fun listDirectory(config: FtpConfig, remotePath: String): Result<List<FtpItem>> = withContext(Dispatchers.IO) {
         try {
             val normalizedPath = if (remotePath.startsWith("/")) remotePath else "/$remotePath"
-            val url = buildBaseUrl(config) + normalizedPath
+            val url = buildEncodedUrl(config, normalizedPath, trailingSlash = true)
 
             val propfindXml = """
                 <?xml version="1.0" encoding="utf-8" ?>
@@ -87,16 +106,15 @@ class WebDavManager {
                 .header("Depth", "1")
 
             addAuth(reqBuilder, config)
-            val response = client.newCall(reqBuilder.build()).execute()
-            if (!response.isSuccessful && response.code != 207) {
-                return@withContext Result.failure(Exception("HTTP ${response.code}: ${response.message}"))
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful && response.code != 207) {
+                    return@withContext Result.failure(Exception("HTTP ${response.code}: ${response.message}"))
+                }
+
+                val xmlBody = response.body?.string() ?: ""
+                val items = parseWebDavXml(xmlBody, normalizedPath)
+                Result.success(items)
             }
-
-            val xmlBody = response.body?.string() ?: ""
-            response.close()
-
-            val items = parseWebDavXml(xmlBody, normalizedPath)
-            Result.success(items)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -139,11 +157,25 @@ class WebDavManager {
 
     fun openStream(config: FtpConfig, remotePath: String): InputStream {
         val normalizedPath = if (remotePath.startsWith("/")) remotePath else "/$remotePath"
-        val url = buildBaseUrl(config) + normalizedPath
+        val url = buildEncodedUrl(config, normalizedPath, trailingSlash = false)
         val reqBuilder = Request.Builder().url(url).get()
         addAuth(reqBuilder, config)
         val response = client.newCall(reqBuilder.build()).execute()
-        return response.body?.byteStream() ?: throw Exception("Empty body")
+        if (!response.isSuccessful) {
+            val code = response.code
+            val msg = response.message
+            response.close()
+            throw IOException("HTTP $code: $msg")
+        }
+        val bodyStream = response.body?.byteStream() ?: run {
+            response.close()
+            throw IOException("Empty body")
+        }
+        return object : FilterInputStream(bodyStream) {
+            override fun close() {
+                try { super.close() } finally { response.close() }
+            }
+        }
     }
 
     suspend fun downloadFile(config: FtpConfig, remotePath: String, destFile: File, onProgress: (Int) -> Unit): Boolean = withContext(Dispatchers.IO) {
@@ -204,9 +236,16 @@ class WebDavManager {
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
             val normalizedDir = if (remoteDir.startsWith("/")) remoteDir else "/$remoteDir"
-            val targetUrl = buildBaseUrl(config) + (if (normalizedDir.endsWith("/")) normalizedDir else "$normalizedDir/") + localFile.name
+            val combinedPath = (if (normalizedDir.endsWith("/")) normalizedDir else "$normalizedDir/") + localFile.name
+            val targetUrl = buildEncodedUrl(config, combinedPath, trailingSlash = false)
 
-            val mediaType = "audio/mpeg".toMediaTypeOrNull()
+            val mediaType = when (localFile.extension.lowercase()) {
+                "m4a", "mp4" -> "audio/mp4"
+                "flac" -> "audio/flac"
+                "ogg", "opus" -> "audio/ogg"
+                "wav" -> "audio/wav"
+                else -> "audio/mpeg"
+            }.toMediaTypeOrNull()
             val reqBody = localFile.asRequestBody(mediaType)
 
             val reqBuilder = Request.Builder()
@@ -214,14 +253,14 @@ class WebDavManager {
                 .put(reqBody)
 
             addAuth(reqBuilder, config)
-            val response = client.newCall(reqBuilder.build()).execute()
-            val success = response.isSuccessful || response.code in 200..204
-            response.close()
-            if (success) {
-                onProgress?.invoke(1.0f)
-                Result.success(true)
-            } else {
-                Result.failure(Exception("HTTP ${response.code}: Error al subir a WebDAV"))
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val success = response.isSuccessful || response.code in 200..204
+                if (success) {
+                    onProgress?.invoke(1.0f)
+                    Result.success(true)
+                } else {
+                    Result.failure(Exception("HTTP ${response.code}: Error al subir a WebDAV"))
+                }
             }
         } catch (e: Exception) {
             Result.failure(e)

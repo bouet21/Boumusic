@@ -315,7 +315,7 @@ private fun SongListView(
         ) {
             itemsIndexed(
                 items = songs,
-                key = { _, song -> song.id },
+                key = { _, song -> song.path },
                 contentType = { _, _ -> "song_row" }
             ) { index, song ->
                 val isCurrent = currentSong?.id == song.id

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -162,7 +163,7 @@ fun DownloaderScreen(
                     onValueChange = { viewModel.setDownloaderQuery(it) },
                     placeholder = {
                         Text(
-                            "Pega enlace de Spotify (track, album, playlist) o escribe artista y canción...",
+                            "Pega enlace de Spotify/YouTube (track, album, playlist) o escribe artista y canción...",
                             color = TextMuted,
                             fontSize = 13.sp
                         )
@@ -421,6 +422,7 @@ fun DownloaderScreen(
                 items(tasks, key = { it.id }) { task ->
                     DownloadTaskCard(
                         task = task,
+                        onRetry = { viewModel.retryDownload(task) },
                         onCancel = { viewModel.removeDownloadTask(task.id) }
                     )
                 }
@@ -442,16 +444,21 @@ fun DownloaderScreen(
                     )
                 }
 
-                items(resolvedTracks, key = { it.id }) { track ->
+                itemsIndexed(resolvedTracks, key = { idx, track -> "${track.id}_$idx" }) { _, track ->
+                    val matchingTask = tasks.firstOrNull { it.track.id == track.id }
                     ResolvedTrackCard(
                         track = track,
+                        task = matchingTask,
                         destination = selectedDest,
                         onDownload = { viewModel.startDownload(track) }
                     )
                 }
 
                 item {
-                    val isDirectUrl = query.contains("spotify.com") || query.startsWith("spotify:")
+                    val isDirectUrl = query.contains("spotify.com", ignoreCase = true) ||
+                        query.startsWith("spotify:", ignoreCase = true) ||
+                        query.contains("youtube.com", ignoreCase = true) ||
+                        query.contains("youtu.be", ignoreCase = true)
                     if (!isDirectUrl) {
                         Box(
                             modifier = Modifier
@@ -531,15 +538,29 @@ fun DownloaderScreen(
 @Composable
 private fun ResolvedTrackCard(
     track: DownloadTrackItem,
+    task: DownloadTask?,
     destination: DownloadDestination,
     onDownload: () -> Unit
 ) {
+    val isActive = task != null && task.stage != DownloadStage.COMPLETED && task.stage != DownloadStage.ERROR
+    val isCompleted = task?.stage == DownloadStage.COMPLETED
+    val isError = task?.stage == DownloadStage.ERROR
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(DarkSurface)
-            .border(1.dp, DarkCardBorder, RoundedCornerShape(10.dp))
+            .border(
+                1.dp,
+                when {
+                    isCompleted -> Color(0xFF4CAF50).copy(alpha = 0.45f)
+                    isError -> Color(0xFFFF5252).copy(alpha = 0.45f)
+                    isActive -> NeonCyan.copy(alpha = 0.45f)
+                    else -> DarkCardBorder
+                },
+                RoundedCornerShape(10.dp)
+            )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -584,19 +605,54 @@ private fun ResolvedTrackCard(
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        // Botón Descargar
+        // Botón Descargar / Estado en vivo
         Button(
             onClick = onDownload,
+            enabled = !isActive,
             colors = ButtonDefaults.buttonColors(
-                containerColor = NeonCyan.copy(alpha = 0.15f),
-                contentColor = NeonCyan
+                containerColor = when {
+                    isCompleted -> Color(0xFF4CAF50).copy(alpha = 0.18f)
+                    isError -> Color(0xFFFF5252).copy(alpha = 0.18f)
+                    else -> NeonCyan.copy(alpha = 0.15f)
+                },
+                contentColor = when {
+                    isCompleted -> Color(0xFF81C784)
+                    isError -> Color(0xFFFF8A80)
+                    else -> NeonCyan
+                },
+                disabledContainerColor = NeonCyan.copy(alpha = 0.12f),
+                disabledContentColor = NeonCyan
             ),
             shape = RoundedCornerShape(8.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            Icon(Icons.Default.Download, contentDescription = "Descargar", modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Descargar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            when {
+                isActive -> {
+                    CircularProgressIndicator(
+                        progress = { (task?.progress ?: 0f).coerceIn(0.05f, 1f) },
+                        modifier = Modifier.size(15.dp),
+                        color = NeonCyan,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("${((task?.progress ?: 0f) * 100).toInt()}%", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                isCompleted -> {
+                    Icon(Icons.Default.CheckCircle, contentDescription = "Descargada", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Listo", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                isError -> {
+                    Icon(Icons.Default.Refresh, contentDescription = "Reintentar", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Reintentar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                else -> {
+                    Icon(Icons.Default.Download, contentDescription = "Descargar", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Descargar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
@@ -604,6 +660,7 @@ private fun ResolvedTrackCard(
 @Composable
 private fun DownloadTaskCard(
     task: DownloadTask,
+    onRetry: () -> Unit,
     onCancel: () -> Unit
 ) {
     val isError = task.stage == DownloadStage.ERROR
@@ -687,7 +744,10 @@ private fun DownloadTaskCard(
                         text = displayMessage,
                         color = if (isError) Color(0xFFFF8A80) else if (isCompleted) Color(0xFF81C784) else NeonCyan,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -702,8 +762,14 @@ private fun DownloadTaskCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
+            if (isError) {
+                IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Reintentar descarga", tint = NeonCyan, modifier = Modifier.size(16.dp))
+                }
+            }
+
             IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Eliminar de la lista", tint = TextMuted, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Close, contentDescription = "Cancelar o eliminar", tint = TextMuted, modifier = Modifier.size(16.dp))
             }
         }
 

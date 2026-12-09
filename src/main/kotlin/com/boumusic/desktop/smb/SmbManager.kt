@@ -131,34 +131,50 @@ class SmbManager {
     }
 
     fun openStream(config: FtpConfig, remotePath: String): InputStream {
-        val connection = smbClient.connect(config.host, config.port)
-        val session = connection.authenticate(getAuthContext(config))
-        val shareName = config.cleanSmbShare.ifBlank { "Musica" }
-        val share = session.connectShare(shareName) as DiskShare
-        val normalizedPath = remotePath.trim().removePrefix("/").removePrefix("\\").replace("/", "\\")
+        var connection: Connection? = null
+        var session: Session? = null
+        var share: DiskShare? = null
+        var file: com.hierynomus.smbj.share.File? = null
+        try {
+            connection = smbClient.connect(config.host, config.port)
+            session = connection.authenticate(getAuthContext(config))
+            val shareName = config.cleanSmbShare.ifBlank { "Musica" }
+            share = session.connectShare(shareName) as DiskShare
+            val normalizedPath = remotePath.trim().removePrefix("/").removePrefix("\\").replace("/", "\\")
 
-        val file = share.openFile(
-            normalizedPath,
-            setOf(AccessMask.FILE_READ_DATA),
-            null,
-            setOf(SMB2ShareAccess.FILE_SHARE_READ),
-            SMB2CreateDisposition.FILE_OPEN,
-            null
-        )
+            file = share.openFile(
+                normalizedPath,
+                setOf(AccessMask.FILE_READ_DATA),
+                null,
+                setOf(SMB2ShareAccess.FILE_SHARE_READ),
+                SMB2CreateDisposition.FILE_OPEN,
+                null
+            )
 
-        val smbInputStream = file.inputStream
+            val smbInputStream = file.inputStream
+            val openedFile = file
+            val openedShare = share
+            val openedSession = session
+            val openedConn = connection
 
-        return object : InputStream() {
-            override fun read(): Int = smbInputStream.read()
-            override fun read(b: ByteArray, off: Int, len: Int): Int = smbInputStream.read(b, off, len)
-            override fun available(): Int = smbInputStream.available()
-            override fun close() {
-                try { smbInputStream.close() } catch (ignored: Exception) {}
-                try { file.close() } catch (ignored: Exception) {}
-                try { share.close() } catch (ignored: Exception) {}
-                try { session.close() } catch (ignored: Exception) {}
-                try { connection.close() } catch (ignored: Exception) {}
+            return object : InputStream() {
+                override fun read(): Int = smbInputStream.read()
+                override fun read(b: ByteArray, off: Int, len: Int): Int = smbInputStream.read(b, off, len)
+                override fun available(): Int = smbInputStream.available()
+                override fun close() {
+                    try { smbInputStream.close() } catch (ignored: Exception) {}
+                    try { openedFile.close() } catch (ignored: Exception) {}
+                    try { openedShare.close() } catch (ignored: Exception) {}
+                    try { openedSession.close() } catch (ignored: Exception) {}
+                    try { openedConn.close() } catch (ignored: Exception) {}
+                }
             }
+        } catch (t: Throwable) {
+            try { file?.close() } catch (_: Throwable) {}
+            try { share?.close() } catch (_: Throwable) {}
+            try { session?.close() } catch (_: Throwable) {}
+            try { connection?.close() } catch (_: Throwable) {}
+            throw t
         }
     }
 
@@ -200,13 +216,21 @@ class SmbManager {
         var connection: Connection? = null
         var session: Session? = null
         var share: DiskShare? = null
+        var smbFile: com.hierynomus.smbj.share.File? = null
         try {
             connection = smbClient.connect(config.host, config.port)
             session = connection.authenticate(getAuthContext(config))
             val shareName = config.cleanSmbShare.ifBlank { "Musica" }
             share = session.connectShare(shareName) as DiskShare
 
-            val cleanDir = remoteDir.trim().removePrefix("/").removePrefix("\\").replace("/", "\\")
+            // Evitar duplicar el nombre del recurso compartido (ej. \\host\Musica\Musica\cancion.mp3)
+            var cleanDir = remoteDir.trim().removePrefix("/").removePrefix("\\").replace("/", "\\").trimEnd('\\')
+            if (cleanDir.equals(shareName, ignoreCase = true)) {
+                cleanDir = ""
+            } else if (cleanDir.startsWith("$shareName\\", ignoreCase = true)) {
+                cleanDir = cleanDir.substring(shareName.length + 1)
+            }
+
             if (cleanDir.isNotBlank() && !share.folderExists(cleanDir)) {
                 var current = ""
                 for (part in cleanDir.split("\\").filter { it.isNotBlank() }) {
@@ -218,7 +242,7 @@ class SmbManager {
             }
 
             val targetPath = if (cleanDir.isBlank()) localFile.name else "$cleanDir\\${localFile.name}"
-            val smbFile = share.openFile(
+            smbFile = share.openFile(
                 targetPath,
                 setOf(AccessMask.GENERIC_WRITE),
                 setOf(FileAttributes.FILE_ATTRIBUTE_NORMAL),
@@ -248,6 +272,7 @@ class SmbManager {
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
+            try { smbFile?.close() } catch (_: Throwable) {}
             try { share?.close() } catch (_: Throwable) {}
             try { session?.close() } catch (_: Throwable) {}
             try { connection?.close() } catch (_: Throwable) {}

@@ -495,4 +495,90 @@ class DesktopMusicTest {
             assertTrue("Stream URL desde query debe ser válida", resQuery.streamUrl.startsWith("http"))
         }
     }
+
+    @Test
+    fun testHighFidelityTrackMatchingAndDiacritics() {
+        val resolver = com.boumusic.desktop.downloader.HighFidelityAudioResolver
+        assertEquals("depresion sonora", resolver.normalizeForMatch("Depresión Sonora"))
+        assertEquals("como todo el mundo", resolver.normalizeForMatch("Como todo el Mundo (Official Audio)"))
+
+        // Debe aceptar coincidencia real con tildes
+        assertTrue(
+            resolver.isTrackMatch(
+                requestedArtist = "Depresión Sonora",
+                requestedTitle = "Como todo el Mundo",
+                candidateArtist = "Depresion Sonora",
+                candidateTitle = "Como Todo El Mundo"
+            )
+        )
+
+        // Debe rechazar canciones falsas de otro artista (bug típico de JioSaavn)
+        assertFalse(
+            resolver.isTrackMatch(
+                requestedArtist = "Depresión Sonora",
+                requestedTitle = "Como todo el Mundo",
+                candidateArtist = "Arijit Singh",
+                candidateTitle = "Tum Hi Ho"
+            )
+        )
+        assertFalse(
+            resolver.isTrackMatch(
+                requestedArtist = "Ed Sheeran",
+                requestedTitle = "Shape of You",
+                candidateArtist = "Random Cover Band",
+                candidateTitle = "Shape of You"
+            )
+        )
+    }
+
+    @Test
+    fun testSanitizeFilenameForWindowsAndLinux() {
+        val repo = com.boumusic.desktop.data.MusicRepository()
+        val ftp = com.boumusic.desktop.ftp.FtpManager()
+        val engine = com.boumusic.desktop.downloader.TrackDownloaderEngine(repo, ftp, ftp.smbManager)
+
+        assertEquals("Song_ Title_1 - Artist_", engine.sanitizeFilename("Song: Title?1 - Artist*"))
+        assertFalse(engine.sanitizeFilename("Trailing dots...   ").endsWith("."))
+        assertFalse(engine.sanitizeFilename("Trailing dots...   ").endsWith(" "))
+        assertTrue(engine.sanitizeFilename("a".repeat(250)).length <= 120)
+    }
+
+    @Test
+    fun testBackupManagerPreservesSubsonicFlag() {
+        val subsonic = FtpConfig(
+            id = "sub-1",
+            name = "Mi Navidrome",
+            host = "192.168.1.50",
+            port = 4533,
+            username = "admin",
+            password = "pw",
+            isSubsonic = true
+        )
+        val json = BackupManager.generateBackupJson(listOf(subsonic), emptyList())
+        val parsed = BackupManager.parseBackupJson(json)
+        assertEquals(1, parsed.servers.size)
+        assertTrue("El flag isSubsonic debe conservarse en backup", parsed.servers.first().isSubsonic)
+        assertEquals("Subsonic / Navidrome", parsed.servers.first().protocolLabel)
+    }
+
+    @Test
+    fun testQueueRemovalAndShuffleIntegrity() {
+        val s1 = Song(1L, "Track 1", "A", "Alb", 180000L, "C:\\Music\\t1.mp3")
+        val s2 = Song(2L, "Track 2", "A", "Alb", 180000L, "C:\\Music\\t2.mp3")
+        val s3 = Song(3L, "Track 3", "A", "Alb", 180000L, "C:\\Music\\t3.mp3")
+        val vm = com.boumusic.desktop.viewmodel.DesktopMusicViewModel()
+        try {
+            vm.playSong(s1, listOf(s1, s2, s3))
+            vm.removeFromQueue(0)
+            assertEquals(2, vm.playbackQueue.value.size)
+            assertEquals(2L, vm.playbackQueue.value.first().id)
+
+            vm.removeFromQueue(0)
+            vm.removeFromQueue(0)
+            assertTrue(vm.playbackQueue.value.isEmpty())
+            assertFalse(vm.player.isPlaying.value)
+        } finally {
+            vm.shutdown()
+        }
+    }
 }

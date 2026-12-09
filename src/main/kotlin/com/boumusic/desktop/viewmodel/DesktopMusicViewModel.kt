@@ -34,10 +34,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class DesktopSection(val title: String) {
     LIBRARY("Biblioteca"),
@@ -429,7 +434,11 @@ class DesktopMusicViewModel(
     }
 
     fun addToQueue(song: Song) {
+        val newIdx = _playbackQueue.value.size
         _playbackQueue.value = _playbackQueue.value + song
+        if (_isShuffle.value) {
+            unplayedShuffleIndices.add(newIdx)
+        }
     }
 
     fun playNextInQueue(song: Song) {
@@ -437,16 +446,52 @@ class DesktopMusicViewModel(
         val insertIdx = (currentIndex + 1).coerceAtMost(current.size)
         current.add(insertIdx, song)
         _playbackQueue.value = current
+        if (_isShuffle.value) {
+            for (i in unplayedShuffleIndices.indices) {
+                if (unplayedShuffleIndices[i] >= insertIdx) {
+                    unplayedShuffleIndices[i] = unplayedShuffleIndices[i] + 1
+                }
+            }
+            unplayedShuffleIndices.add(0, insertIdx)
+        }
     }
 
     fun removeFromQueue(index: Int) {
         val current = _playbackQueue.value.toMutableList()
-        if (index in current.indices) {
-            current.removeAt(index)
-            _playbackQueue.value = current
-            if (index < currentIndex) {
-                currentIndex = (currentIndex - 1).coerceAtLeast(0)
-            }
+        if (index !in current.indices) return
+        val wasCurrent = (index == currentIndex)
+        current.removeAt(index)
+        _playbackQueue.value = current
+
+        if (current.isEmpty()) {
+            currentIndex = 0
+            unplayedShuffleIndices.clear()
+            player.stop()
+            return
+        }
+
+        if (index < currentIndex) {
+            currentIndex = (currentIndex - 1).coerceAtLeast(0)
+        } else if (wasCurrent) {
+            currentIndex = currentIndex.coerceAtMost(current.size - 1)
+        }
+
+        if (_isShuffle.value) {
+            val shifted = unplayedShuffleIndices.mapNotNull { idx ->
+                when {
+                    idx == index -> null
+                    idx > index -> idx - 1
+                    else -> idx
+                }
+            }.filter { it in current.indices && it != currentIndex }
+            unplayedShuffleIndices.clear()
+            unplayedShuffleIndices.addAll(shifted)
+        }
+
+        if (wasCurrent && player.isPlaying.value) {
+            val nextSong = current[currentIndex]
+            pushToHistory(nextSong)
+            playSongInternal(nextSong)
         }
     }
 
@@ -705,6 +750,9 @@ class DesktopMusicViewModel(
             _savedServers.value = list
             repository.saveServers(list)
             if (_activeServer.value?.id == id) disconnectServer()
+            if (_selectedDestination.value.serverConfig?.id == id) {
+                _selectedDestination.value = defaultLocalDestination()
+            }
         }
     }
 
@@ -740,15 +788,39 @@ class DesktopMusicViewModel(
 
     fun addSongToPlaylist(playlist: Playlist, song: Song) {
         scope.launch {
+            val currentPlaylist = _playlists.value.firstOrNull { it.id == playlist.id } ?: playlist
             val updated = if (song.isRemote) {
-                playlist.copy(remoteSongs = playlist.remoteSongs + song)
+                if (currentPlaylist.remoteSongs.any { it.remotePath == song.remotePath && it.remoteHost == song.remoteHost }) {
+                    return@launch
+                }
+                currentPlaylist.copy(remoteSongs = currentPlaylist.remoteSongs + song)
             } else {
-                playlist.copy(songIds = playlist.songIds + song.id)
+                if (currentPlaylist.songIds.contains(song.id)) {
+                    return@launch
+                }
+                currentPlaylist.copy(songIds = currentPlaylist.songIds + song.id)
             }
-            val list = _playlists.value.map { if (it.id == playlist.id) updated else it }
+            val list = _playlists.value.map { if (it.id == currentPlaylist.id) updated else it }
             _playlists.value = list
             repository.savePlaylists(list)
-            if (_selectedPlaylist.value?.id == playlist.id) _selectedPlaylist.value = updated
+            if (_selectedPlaylist.value?.id == currentPlaylist.id) _selectedPlaylist.value = updated
+        }
+    }
+
+    fun removeSongFromPlaylist(playlist: Playlist, song: Song) {
+        scope.launch {
+            val currentPlaylist = _playlists.value.firstOrNull { it.id == playlist.id } ?: playlist
+            val updated = if (song.isRemote) {
+                currentPlaylist.copy(remoteSongs = currentPlaylist.remoteSongs.filterNot {
+                    it.remotePath == song.remotePath && it.remoteHost == song.remoteHost
+                })
+            } else {
+                currentPlaylist.copy(songIds = currentPlaylist.songIds.filterNot { it == song.id })
+            }
+            val list = _playlists.value.map { if (it.id == currentPlaylist.id) updated else it }
+            _playlists.value = list
+            repository.savePlaylists(list)
+            if (_selectedPlaylist.value?.id == currentPlaylist.id) _selectedPlaylist.value = updated
         }
     }
 
@@ -768,8 +840,13 @@ class DesktopMusicViewModel(
         return try {
             val data = BackupManager.parseBackupJson(jsonContent)
             scope.launch {
-                _savedServers.value = data.servers
-                repository.saveServers(data.servers)
+                val mergedServers = _savedServers.value.toMutableList()
+                for (s in data.servers) {
+                    mergedServers.removeAll { it.id == s.id || (it.host == s.host && it.port == s.port && it.protocolLabel == s.protocolLabel) }
+                    mergedServers.add(s)
+                }
+                _savedServers.value = mergedServers
+                repository.saveServers(mergedServers)
 
                 val current = _playlists.value.toMutableList()
                 for (p in data.playlists) {
@@ -812,24 +889,30 @@ class DesktopMusicViewModel(
     private val _downloadTasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloadTasks: StateFlow<List<DownloadTask>> = _downloadTasks.asStateFlow()
 
+    private val downloadSemaphore = Semaphore(3)
+    private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
+    private var searchResolveJob: Job? = null
+
+    private fun defaultLocalDestination(): DownloadDestination = DownloadDestination(
+        type = DestinationType.LOCAL,
+        label = "📁 Biblioteca Local (${repository.defaultMusicDir.name})",
+        localFolder = repository.defaultMusicDir
+    )
+
     val availableDestinations: StateFlow<List<DownloadDestination>> = _savedServers.map { servers ->
         val list = mutableListOf<DownloadDestination>()
-        list.add(
-            DownloadDestination(
-                type = DestinationType.LOCAL,
-                label = "📁 Biblioteca Local (${repository.defaultMusicDir.name})",
-                localFolder = repository.defaultMusicDir
-            )
-        )
-        servers.forEach { s ->
+        list.add(defaultLocalDestination())
+        servers.filter { !it.isSubsonic }.forEach { s ->
             val tag = if (s.isSmb) "🖥️ [SMB]" else if (s.isWebDav) "☁️ [WebDAV]" else "🌐 [FTP]"
-            val path = if (s.isSmb) s.cleanSmbShare else if (s.isWebDav) s.webDavPath else "/"
+            val displayPath = if (s.isSmb) s.cleanSmbShare else if (s.isWebDav) s.webDavPath else "/"
+            // Para SMB ya nos conectamos al share (cleanSmbShare); remoteSubPath "" evita duplicar la carpeta raíz
+            val remoteSubPath = if (s.isSmb) "" else if (s.isWebDav) s.webDavPath else "/"
             list.add(
                 DownloadDestination(
                     type = if (s.isSmb) DestinationType.SMB else if (s.isWebDav) DestinationType.WEBDAV else DestinationType.FTP,
-                    label = "$tag ${s.name} ($path)",
+                    label = "$tag ${s.name} ($displayPath)",
                     serverConfig = s,
-                    remoteSubPath = path
+                    remoteSubPath = remoteSubPath
                 )
             )
         }
@@ -837,28 +920,26 @@ class DesktopMusicViewModel(
     }.stateIn(
         scope,
         SharingStarted.Eagerly,
-        listOf(DownloadDestination(DestinationType.LOCAL, "📁 Biblioteca Local", localFolder = repository.defaultMusicDir))
+        listOf(defaultLocalDestination())
     )
 
-    private val _selectedDestination = MutableStateFlow<DownloadDestination>(
-        DownloadDestination(
-            DestinationType.LOCAL,
-            "📁 Biblioteca Local",
-            localFolder = repository.defaultMusicDir
-        )
-    )
+    private val _selectedDestination = MutableStateFlow(defaultLocalDestination())
     val selectedDestination: StateFlow<DownloadDestination> = _selectedDestination.asStateFlow()
     fun selectDestination(dest: DownloadDestination) { _selectedDestination.value = dest }
 
     private var currentSearchLimit = 30
 
-    fun searchOrResolveDownloads(query: String? = null, limit: Int = 30) {
+    fun searchOrResolveDownloads(query: String? = null, limit: Int = 30, appendMode: Boolean = false) {
         val q = (query ?: _downloaderQuery.value).trim()
         if (q.isBlank()) return
         currentSearchLimit = limit
-        scope.launch {
+        searchResolveJob?.cancel()
+        searchResolveJob = scope.launch {
             _isResolvingDownloads.value = true
             _downloadResolutionError.value = null
+            if (!appendMode) {
+                _resolvedDownloadTracks.value = emptyList()
+            }
             try {
                 val results = SpotifyEmbedResolver.resolve(q, downloaderEngine.binDir, limit = limit)
                 if (results.isEmpty()) {
@@ -866,6 +947,8 @@ class DesktopMusicViewModel(
                 } else {
                     _resolvedDownloadTracks.value = results
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _downloadResolutionError.value = "Error al resolver enlaces: ${e.message ?: e.toString()}"
             } finally {
@@ -878,11 +961,19 @@ class DesktopMusicViewModel(
         val q = _downloaderQuery.value.trim()
         if (q.isBlank() || _isResolvingDownloads.value) return
         currentSearchLimit += 25
-        searchOrResolveDownloads(q, limit = currentSearchLimit)
+        searchOrResolveDownloads(q, limit = currentSearchLimit, appendMode = true)
     }
+
+    private fun isTaskActive(stage: DownloadStage): Boolean =
+        stage != DownloadStage.COMPLETED && stage != DownloadStage.ERROR
 
     fun startDownload(track: DownloadTrackItem, customDest: DownloadDestination? = null) {
         val dest = customDest ?: _selectedDestination.value
+        val existingActive = _downloadTasks.value.any {
+            it.track.id == track.id && isTaskActive(it.stage)
+        }
+        if (existingActive) return
+
         val task = DownloadTask(
             id = UUID.randomUUID().toString(),
             track = track,
@@ -890,22 +981,38 @@ class DesktopMusicViewModel(
             stage = DownloadStage.QUEUED,
             statusMessage = "En cola para descargar..."
         )
-        _downloadTasks.value = listOf(task) + _downloadTasks.value
+        _downloadTasks.update { current ->
+            listOf(task) + current.filterNot { it.track.id == track.id && !isTaskActive(it.stage) }
+        }
 
-        scope.launch {
-            downloaderEngine.executeDownload(task) { updated ->
-                val current = _downloadTasks.value.toMutableList()
-                val idx = current.indexOfFirst { it.id == updated.id }
-                if (idx != -1) {
-                    current[idx] = updated
-                    _downloadTasks.value = current
+        val job = scope.launch {
+            try {
+                downloadSemaphore.withPermit {
+                    val result = downloaderEngine.executeDownload(task) { updated ->
+                        _downloadTasks.update { current ->
+                            val idx = current.indexOfFirst { it.id == updated.id }
+                            if (idx != -1) {
+                                current.toMutableList().apply { this[idx] = updated }
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                    if (result.isSuccess && dest.type == DestinationType.LOCAL) {
+                        val updatedSongs = withContext(Dispatchers.IO) { repository.loadCachedSongs() }
+                        _songs.value = updatedSongs
+                    }
                 }
-            }
-            if (dest.type == DestinationType.LOCAL) {
-                val updatedSongs = repository.loadCachedSongs()
-                _songs.value = updatedSongs
+            } finally {
+                activeDownloadJobs.remove(task.id)
             }
         }
+        activeDownloadJobs[task.id] = job
+    }
+
+    fun retryDownload(task: DownloadTask) {
+        removeDownloadTask(task.id)
+        startDownload(task.track, task.destination)
     }
 
     fun startDownloadAll(tracks: List<DownloadTrackItem>, customDest: DownloadDestination? = null) {
@@ -916,13 +1023,26 @@ class DesktopMusicViewModel(
     }
 
     fun clearCompletedDownloads() {
-        _downloadTasks.value = _downloadTasks.value.filter {
-            it.stage != DownloadStage.COMPLETED && it.stage != DownloadStage.ERROR
+        _downloadTasks.update { list ->
+            list.filter { it.stage != DownloadStage.COMPLETED && it.stage != DownloadStage.ERROR }
         }
     }
 
     fun removeDownloadTask(taskId: String) {
-        _downloadTasks.value = _downloadTasks.value.filter { it.id != taskId }
+        activeDownloadJobs.remove(taskId)?.cancel()
+        downloaderEngine.cancelTask(taskId)
+        _downloadTasks.update { list -> list.filter { it.id != taskId } }
+    }
+
+    fun shutdown() {
+        searchResolveJob?.cancel()
+        activeDownloadJobs.keys.toList().forEach { id ->
+            activeDownloadJobs.remove(id)?.cancel()
+            downloaderEngine.cancelTask(id)
+        }
+        sleepTimerJob?.cancel()
+        player.stop()
+        syncManager.stop()
     }
 
     // SINCRONIZACIÓN AUTOMÁTICA EN RED LOCAL (UDP / HTTP)
@@ -980,8 +1100,7 @@ class DesktopMusicViewModel(
             if (_isShuffle.value && unplayedShuffleIndices.isNotEmpty()) {
                 unplayedShuffleIndices.remove(idx)
             }
-            playHistory.add(transitionedSong)
-            historyPointer = playHistory.size - 1
+            pushToHistory(transitionedSong)
         }
         player.onSongPlaybackLogged = { song, durationMs ->
             historyManager.recordPlayback(song, durationMs)

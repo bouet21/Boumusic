@@ -20,6 +20,7 @@ class MusicRepository {
     private val configDir = File(userHome, ".boumusic").apply { if (!exists()) mkdirs() }
     private val configFile = File(configDir, "config.json")
     private val cacheFile = File(configDir, "library_cache.json")
+    private val cacheLock = Any()
 
     private val candidateFolders: List<File> by lazy {
         listOf(
@@ -33,7 +34,7 @@ class MusicRepository {
 
     var defaultMusicDir: File = candidateFolders.firstOrNull() ?: File(userHome, "Music").apply { mkdirs() }
 
-    fun loadCachedSongs(): List<Song> {
+    fun loadCachedSongs(): List<Song> = synchronized(cacheLock) {
         if (!cacheFile.exists()) return emptyList()
         val songs = mutableListOf<Song>()
         var cacheUpdated = false
@@ -74,10 +75,10 @@ class MusicRepository {
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        return songs
+        songs
     }
 
-    fun saveCachedSongs(songs: List<Song>) {
+    fun saveCachedSongs(songs: List<Song>) = synchronized(cacheLock) {
         try {
             val arr = JSONArray()
             for (s in songs) {
@@ -95,6 +96,14 @@ class MusicRepository {
         } catch (e: Exception) {
             e.printStackTrace()
         }
+    }
+
+    fun upsertCachedSong(song: Song): List<Song> = synchronized(cacheLock) {
+        val current = loadCachedSongs().toMutableList()
+        current.removeAll { it.path.equals(song.path, ignoreCase = true) }
+        current.add(0, song)
+        saveCachedSongs(current)
+        current
     }
 
     suspend fun scanLocalSongs(folder: File = defaultMusicDir): List<Song> = withContext(Dispatchers.IO) {
@@ -168,7 +177,8 @@ class MusicRepository {
                         isWebDav = o.optBoolean("isWebDav", false),
                         webDavPath = o.optString("webDavPath", "/"),
                         isSmb = o.optBoolean("isSmb", false),
-                        smbShare = o.optString("smbShare", "")
+                        smbShare = o.optString("smbShare", ""),
+                        isSubsonic = o.optBoolean("isSubsonic", false)
                     )
                 )
             }
@@ -195,6 +205,7 @@ class MusicRepository {
                 o.put("webDavPath", c.webDavPath)
                 o.put("isSmb", c.isSmb)
                 o.put("smbShare", c.smbShare)
+                o.put("isSubsonic", c.isSubsonic)
                 arr.put(o)
             }
             root.put("servers", arr)

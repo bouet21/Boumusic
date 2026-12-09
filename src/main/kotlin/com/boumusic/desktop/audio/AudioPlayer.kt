@@ -19,6 +19,7 @@ import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.FloatControl
 import javax.sound.sampled.SourceDataLine
+import javax.sound.sampled.UnsupportedAudioFileException
 import kotlin.math.log10
 
 class AudioPlayer {
@@ -34,6 +35,9 @@ class AudioPlayer {
 
     @Volatile
     private var activeStream: InputStream? = null
+
+    @Volatile
+    private var activeFfmpegProcess: Process? = null
 
     @Volatile
     private var isPaused = false
@@ -89,9 +93,7 @@ class AudioPlayer {
 
         _currentSong.value = song
         val initSec = if (song.duration in 1..86400000) song.duration / 1000L else 0L
-        if (initSec > 0L) {
-            _durationSec.value = initSec
-        }
+        _durationSec.value = initSec
         _currentPositionSec.value = startFromSec
         isPaused = false
 
@@ -110,6 +112,7 @@ class AudioPlayer {
         var inStream: AudioInputStream? = null
         var decodedStream: AudioInputStream? = null
         var line: SourceDataLine? = null
+        var ffmpegProc: Process? = null
         var triggerFinished = false
 
         try {
@@ -119,7 +122,10 @@ class AudioPlayer {
                 streamProvider()
             } else {
                 val f = File(song.path)
-                if (!f.exists()) return
+                if (!f.exists()) {
+                    _isPlaying.value = false
+                    return
+                }
                 FileInputStream(f)
             }
 
@@ -142,13 +148,106 @@ class AudioPlayer {
             val meta = AudioMetadataHelper.extractMetadata(buffered, effectiveFileSize)
             var detectedDurationSec = meta.durationSec
 
-            inStream = AudioSystem.getAudioInputStream(buffered)
-            val baseFormat = inStream.format
+            var usedFfmpegFallback = false
+            var alreadySeekedByFfmpeg = false
+            val sampleRate: Float
+            val channels: Int
+            val decodedFormat: AudioFormat
 
-            if (detectedDurationSec <= 0L) {
-                if (inStream.frameLength > 0 && baseFormat.frameRate > 0) {
-                    detectedDurationSec = (inStream.frameLength / baseFormat.frameRate).toLong()
+            val nativeStream = try {
+                AudioSystem.getAudioInputStream(buffered)
+            } catch (uafe: UnsupportedAudioFileException) {
+                null
+            }
+
+            if (nativeStream != null) {
+                inStream = nativeStream
+                val baseFormat = inStream.format
+
+                if (detectedDurationSec <= 0L) {
+                    if (inStream.frameLength > 0 && baseFormat.frameRate > 0) {
+                        detectedDurationSec = (inStream.frameLength / baseFormat.frameRate).toLong()
+                    }
                 }
+
+                sampleRate = if (baseFormat.sampleRate > 0) baseFormat.sampleRate else 44100.0f
+                channels = if (baseFormat.channels > 0) baseFormat.channels else 2
+                decodedFormat = AudioFormat(
+                    AudioFormat.Encoding.PCM_SIGNED,
+                    sampleRate,
+                    16,
+                    channels,
+                    channels * 2,
+                    sampleRate,
+                    false
+                )
+                decodedStream = AudioSystem.getAudioInputStream(decodedFormat, inStream)
+            } else {
+                // Fallback a FFmpeg para formatos no soportados nativamente por Java Sound (M4A/AAC/Opus/WebM/WMA)
+                val ffmpegBin = findFfmpegBinary()
+                if (ffmpegBin == null) {
+                    _isPlaying.value = false
+                    return
+                }
+                usedFfmpegFallback = true
+                sampleRate = 44100.0f
+                channels = 2
+                decodedFormat = AudioFormat(
+                    AudioFormat.Encoding.PCM_SIGNED,
+                    sampleRate,
+                    16,
+                    channels,
+                    channels * 2,
+                    sampleRate,
+                    false
+                )
+
+                val proc = if (!song.isRemote && File(song.path).exists()) {
+                    try { rawStream.close() } catch (_: Exception) {}
+                    rawStream = null
+                    val cmd = mutableListOf(ffmpegBin.absolutePath, "-v", "error")
+                    if (startFromSec > 0L) {
+                        cmd.addAll(listOf("-ss", startFromSec.toString()))
+                        alreadySeekedByFfmpeg = true
+                    }
+                    cmd.addAll(listOf("-i", song.path, "-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "pipe:1"))
+                    ProcessBuilder(cmd).start()
+                } else {
+                    try { rawStream.close() } catch (_: Exception) {}
+                    rawStream = streamProvider?.invoke()
+                    if (rawStream == null) {
+                        _isPlaying.value = false
+                        return
+                    }
+                    val pipeSource = rawStream
+                    val cmd = listOf(ffmpegBin.absolutePath, "-v", "error", "-i", "pipe:0", "-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "pipe:1")
+                    val p = ProcessBuilder(cmd).start()
+                    scope.launch {
+                        try {
+                            pipeSource.use { src ->
+                                p.outputStream.use { dst ->
+                                    val buf = ByteArray(32 * 1024)
+                                    while (generation == currentGeneration) {
+                                        val r = src.read(buf)
+                                        if (r == -1) break
+                                        dst.write(buf, 0, r)
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    p
+                }
+                ffmpegProc = proc
+                synchronized(lock) {
+                    if (generation != currentGeneration) {
+                        try { proc.destroyForcibly() } catch (_: Exception) {}
+                        return
+                    }
+                    activeFfmpegProcess = proc
+                    activeStream = rawStream
+                }
+                decodedStream = AudioInputStream(proc.inputStream, decodedFormat, AudioSystem.NOT_SPECIFIED.toLong())
             }
 
             if (detectedDurationSec <= 0L && song.duration in 1..86400000) {
@@ -179,23 +278,9 @@ class AudioPlayer {
                 }
             }
 
-            val sampleRate = if (baseFormat.sampleRate > 0) baseFormat.sampleRate else 44100.0f
-            val channels = if (baseFormat.channels > 0) baseFormat.channels else 2
-
-            val decodedFormat = AudioFormat(
-                AudioFormat.Encoding.PCM_SIGNED,
-                sampleRate,
-                16,
-                channels,
-                channels * 2,
-                sampleRate,
-                false
-            )
-
-            decodedStream = AudioSystem.getAudioInputStream(decodedFormat, inStream)
-
             val info = DataLine.Info(SourceDataLine::class.java, decodedFormat)
             if (!AudioSystem.isLineSupported(info)) {
+                _isPlaying.value = false
                 return
             }
 
@@ -234,7 +319,7 @@ class AudioPlayer {
             // Posicionamiento de búsqueda rápido y seguro (Seek)
             // IMPORTANTE: Nunca usar decodedStream.skip() porque en decodificadores Java Sound (MP3SPI)
             // skip() interpreta los bytes como tamaño comprimido o marcos MP3, saltando más allá del fin de archivo.
-            if (startFromSec > 0 && bytesPerSecond > 0) {
+            if (startFromSec > 0 && bytesPerSecond > 0 && !alreadySeekedByFfmpeg) {
                 var remainingToSkip = startFromSec * bytesPerSecond
                 val skipBuf = ByteArray(65536)
                 while (remainingToSkip > 0 && generation == currentGeneration) {
@@ -258,7 +343,7 @@ class AudioPlayer {
 
                 bytesRead = decodedStream?.read(buffer, 0, buffer.size) ?: -1
                 if (bytesRead == -1) {
-                    if (isGaplessEnabled && generation == currentGeneration) {
+                    if (isGaplessEnabled && !usedFfmpegFallback && generation == currentGeneration) {
                         val nextTrackData = nextTrackProvider?.invoke()
                         if (nextTrackData != null) {
                             val (nextSong, nextStreamProvider) = nextTrackData
@@ -364,6 +449,7 @@ class AudioPlayer {
                 }
             }
         } finally {
+            try { ffmpegProc?.destroyForcibly() } catch (ignored: Exception) {}
             try { line?.stop() } catch (ignored: Exception) {}
             try { line?.close() } catch (ignored: Exception) {}
             try { decodedStream?.close() } catch (ignored: Exception) {}
@@ -374,6 +460,7 @@ class AudioPlayer {
                 if (generation == currentGeneration) {
                     activeLine = null
                     activeStream = null
+                    activeFfmpegProcess = null
                 }
             }
         }
@@ -454,6 +541,11 @@ class AudioPlayer {
 
     private fun stopActiveLineAndStream() {
         try {
+            activeFfmpegProcess?.destroyForcibly()
+        } catch (ignored: Exception) {}
+        activeFfmpegProcess = null
+
+        try {
             activeLine?.stop()
             activeLine?.flush()
             activeLine?.close()
@@ -464,6 +556,39 @@ class AudioPlayer {
             activeStream?.close()
         } catch (ignored: Exception) {}
         activeStream = null
+    }
+
+    private fun findFfmpegBinary(): File? {
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
+        val ffmpegName = if (isWindows) "ffmpeg.exe" else "ffmpeg"
+        val userHome = System.getProperty("user.home") ?: "."
+        val userDir = File(System.getProperty("user.dir", "."))
+        val resDir = System.getProperty("compose.application.resources.dir")?.let { File(it) }
+        val appDir = try {
+            val loc = AudioPlayer::class.java.protectionDomain?.codeSource?.location?.toURI()?.let { File(it) }
+            if (loc?.isFile == true) loc.parentFile?.parentFile else loc?.parentFile
+        } catch (_: Exception) {
+            null
+        }
+        val candidates = listOfNotNull(
+            appDir?.let { File(it, "bin/$ffmpegName") },
+            appDir?.let { File(it, "app/bin/$ffmpegName") },
+            appDir?.let { File(it, "resources/bin/$ffmpegName") },
+            appDir?.let { File(it, "app/resources/bin/$ffmpegName") },
+            resDir?.let { File(it, "bin/$ffmpegName") },
+            File(userDir, "bin/$ffmpegName"),
+            File(userDir, "resources/bin/$ffmpegName"),
+            File(userHome, ".boumusic/bin/$ffmpegName")
+        )
+        for (c in candidates) {
+            if (c.exists() && c.length() > 1024 && (isWindows || c.canExecute())) return c
+        }
+        val pathDirs = System.getenv("PATH")?.split(File.pathSeparator) ?: emptyList()
+        for (dir in pathDirs) {
+            val f = File(dir, ffmpegName)
+            if (f.exists() && f.length() > 1024 && (isWindows || f.canExecute())) return f
+        }
+        return null
     }
 
     private fun applyVolumeToLine(line: SourceDataLine, vol: Float) {

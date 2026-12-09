@@ -113,6 +113,7 @@ fun main() {
                     text = "Salir",
                     onClick = {
                         mediaKeyManager.stop()
+                        viewModel.shutdown()
                         exitApplication()
                     }
                 )
@@ -123,6 +124,7 @@ fun main() {
     Window(
         onCloseRequest = {
             mediaKeyManager.stop()
+            viewModel.shutdown()
             exitApplication()
         },
         title = windowTitle,
