@@ -1,6 +1,6 @@
 # 🖥️ Boumusic Desktop — Reproductor de Música Moderno y Ligero (Windows & Linux)
 
-[![Release](https://img.shields.io/github/v/release/bouet21/Boumusic?color=00F5D4&label=Versi%C3%B3n%20Oficial%20v2.3.0)](https://github.com/bouet21/Boumusic/releases/latest)
+[![Release](https://img.shields.io/github/v/release/bouet21/Boumusic?color=00F5D4&label=Versi%C3%B3n%20Oficial%20v2.3.1)](https://github.com/bouet21/Boumusic/releases/latest)
 [![Platform](https://img.shields.io/badge/Plataforma-Windows%20%7C%20Linux-7B2CBF)](#)
 [![Compose Desktop](https://img.shields.io/badge/Compose%20Multiplatform-1.6.11-brightgreen)](https://www.jetbrains.com/lp/compose-multiplatform/)
 [![Audio](https://img.shields.io/badge/Audio-Gapless%20%7C%20ReplayGain%20%7C%20Biquad%20EQ-00F5D4)](#)
@@ -36,6 +36,13 @@
 ![Personalización de Temas y Fondos](docs/screenshots/4_customization_themes.svg)
 
 </div>
+
+---
+
+## 🛠️ Novedades de la v2.3.1
+
+* 📊 **Visualizador PCM de rango completo (55 Hz – 13,5 kHz)**: ring-buffer de 1024 muestras con ventana Hann, escala perceptiva en dB, lectura *pre-volumen* (reacciona incluso con volumen bajo) y barra de `28dp` con brillo y puntos *peak-hold* a ~30 FPS.
+* 🎮 **Discord Rich Presence corregido**: timestamps en milisegundos (`type: 2` *Listening*), validación real del handshake `READY`/`ERROR`, reconexión automática, actualización al hacer *seek*, estado en vivo y campo para tu **Discord Application ID** en *Personalización* (con acceso directo al portal de Discord para crear tu app *"Boumusic"*).
 
 ---
 
@@ -116,15 +123,15 @@ A diferencia de los reproductores modernos construidos sobre Electron o navegado
 
 ---
 
-## 📲 Descarga Directa (v2.3.0)
+## 📲 Descarga Directa (v2.3.1)
 
 | Sistema | Paquete | Enlace de Descarga |
 | :--- | :--- | :--- |
-| **Windows x64** 🪟 | **Instalador Guiado (Setup EXE)** | 👉 **[Descargar Boumusic-2.3.0-Setup.exe](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0-Setup.exe)** |
-| **Windows x64** 🪟 | **Instalador Windows (MSI)** | 👉 **[Descargar Boumusic-2.3.0.msi](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0.msi)** |
-| **Windows x64** 🪟 | **Portable (ZIP)** | 👉 **[Descargar Boumusic-Desktop-v2.3.0-windows-x64.zip](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-Desktop-v2.3.0-windows-x64.zip)** |
-| **Linux x64** 🐧 | **AppImage Autónomo (Sin requerir Java)** | 👉 **[Descargar Boumusic-2.3.0-x86_64.AppImage](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0-x86_64.AppImage)** |
-| **Linux x64** 🐧 | **Paquete Portable (Tarball + JRE embebido)** | 👉 **[Descargar Boumusic-2.3.0-linux-x64.tar.gz](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0-linux-x64.tar.gz)** |
+| **Windows x64** 🪟 | **Instalador Guiado (Setup EXE)** | 👉 **[Descargar Boumusic-2.3.1-Setup.exe](https://github.com/bouet21/Boumusic/releases/download/v2.3.1/Boumusic-2.3.1-Setup.exe)** |
+| **Windows x64** 🪟 | **Instalador Windows (MSI)** | 👉 **[Descargar Boumusic-2.3.1.msi](https://github.com/bouet21/Boumusic/releases/download/v2.3.1/Boumusic-2.3.1.msi)** |
+| **Windows x64** 🪟 | **Portable (ZIP)** | 👉 **[Descargar Boumusic-Desktop-v2.3.1-windows-x64.zip](https://github.com/bouet21/Boumusic/releases/download/v2.3.1/Boumusic-Desktop-v2.3.1-windows-x64.zip)** |
+| **Linux x64** 🐧 | **AppImage Autónomo (Sin requerir Java)** | 👉 **[Descargar Boumusic-2.3.1-x86_64.AppImage](https://github.com/bouet21/Boumusic/releases/download/v2.3.1/Boumusic-2.3.1-x86_64.AppImage)** |
+| **Linux x64** 🐧 | **Paquete Portable (Tarball + JRE embebido)** | 👉 **[Descargar Boumusic-2.3.1-linux-x64.tar.gz](https://github.com/bouet21/Boumusic/releases/download/v2.3.1/Boumusic-2.3.1-linux-x64.tar.gz)** |
 
 *(Consulta todas las versiones anteriores en la sección de [Releases de GitHub](https://github.com/bouet21/Boumusic/releases) o revisa el historial detallado en [CHANGELOG.md](CHANGELOG.md)).*
 
@@ -133,11 +140,11 @@ A diferencia de los reproductores modernos construidos sobre Electron o navegado
 Para verificar que tus archivos descargados son auténticos y no han sufrido alteraciones:
 
 ```text
-7d85f66f0425b2f5c563629491597b936e6515f9e9638ba8631d6af5f71e2634  Boumusic-2.3.0-Setup.exe
-95f62c83b8d95dc18158b6da2bf971b601a95bd8fe24b7d4ef622cf1bd556493  Boumusic-2.3.0.msi
-eb8bc38f2b6f334655db098d8475ea3e0888baaf929f74a60ee22224945876e3  Boumusic-Desktop-v2.3.0-windows-x64.zip
-8645ece46dd52415275fa07fff017617fce2f8b47c051d52bb30eb146d7e8c0a  Boumusic-2.3.0-x86_64.AppImage
-535c923971bb8a3036cf416c12e0fba89d6d8eb70829e9a86468654246f91871  Boumusic-2.3.0-linux-x64.tar.gz
+c391d3e173a708c5dcac7a84efcc873a832de3864ab6a0828eb9d6d57f310c2d  Boumusic-2.3.1-Setup.exe
+35b413b84139f9fcbe3b4d52b3befb41ddb720bc9c9fa3943f50ea9673121083  Boumusic-2.3.1.msi
+9b3b8a2acf2bf23ff940c4542a2277158a2ca4c924996c0d6d2fdd60678b0f1a  Boumusic-Desktop-v2.3.1-windows-x64.zip
+1a2b06df403f9864e8c8b7fcb49603366ca36b9ad01fb01f48893b6a08218f2b  Boumusic-2.3.1-x86_64.AppImage
+686a07974e952ab9a2bc5ef0e0ba49044074d5d1d8e8d06d21602c50501f4a1e  Boumusic-2.3.1-linux-x64.tar.gz
 ```
 
 ---
