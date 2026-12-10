@@ -350,4 +350,27 @@ class MusicRepository {
             e.printStackTrace()
         }
     }
+
+    fun loadStringPref(key: String, default: String = ""): String {
+        if (!configFile.exists()) return default
+        return try {
+            val root = JSONObject(configFile.readText(Charsets.UTF_8))
+            val prefs = root.optJSONObject("prefs") ?: return default
+            prefs.optString(key, default)
+        } catch (_: Exception) {
+            default
+        }
+    }
+
+    suspend fun saveStringPref(key: String, value: String) = withContext(Dispatchers.IO) {
+        try {
+            val root = if (configFile.exists()) JSONObject(configFile.readText(Charsets.UTF_8)) else JSONObject()
+            val prefs = root.optJSONObject("prefs") ?: JSONObject()
+            prefs.put(key, value)
+            root.put("prefs", prefs)
+            configFile.writeText(root.toString(2), Charsets.UTF_8)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
 }

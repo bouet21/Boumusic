@@ -3,7 +3,13 @@ package com.boumusic.desktop.system
 import com.boumusic.desktop.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.Closeable
@@ -17,12 +23,22 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 
+sealed class DiscordRpcStatus {
+    object Disabled : DiscordRpcStatus()
+    object NeedsClientId : DiscordRpcStatus()
+    object WaitingForDiscord : DiscordRpcStatus()
+    data class Connected(val username: String?) : DiscordRpcStatus()
+    data class Error(val message: String) : DiscordRpcStatus()
+}
+
 /**
- * Cliente ligero de Discord Rich Presence vía IPC local (Windows Named Pipe / Linux Unix Domain Socket).
- * Sin dependencias externas ni bibliotecas JNI; falla silenciosamente si Discord no está abierto.
+ * Cliente nativo de Discord Rich Presence vía IPC local (Windows Named Pipe / Linux Unix Domain Socket).
+ * - Usa timestamps en milisegundos (especificación Discord IPC para Activity Type 2 = Listening).
+ * - Valida la respuesta READY / ERROR / CLOSE de Discord y expone estado en tiempo real.
+ * - Reconecta automáticamente si Discord se abre después de Boumusic.
  */
 class DiscordRpcManager(
-    private val clientId: String = "1352354021912936468"
+    initialClientId: String = ""
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val lock = Any()
@@ -31,26 +47,50 @@ class DiscordRpcManager(
     var isEnabled: Boolean = false
         private set
 
+    @Volatile
+    var clientId: String = initialClientId.trim()
+        private set
+
+    private val _status = MutableStateFlow<DiscordRpcStatus>(DiscordRpcStatus.Disabled)
+    val status: StateFlow<DiscordRpcStatus> = _status.asStateFlow()
+
     private var connection: IpcChannel? = null
+    private var reconnectJob: Job? = null
+
+    @Volatile
+    private var lastSong: Song? = null
+    @Volatile
+    private var lastPlaying: Boolean = false
+    @Volatile
+    private var lastPositionSec: Long = 0L
+    @Volatile
+    private var lastDurationSec: Long = 0L
+
+    private data class IpcFrame(val opcode: Int, val body: String)
 
     private interface IpcChannel : Closeable {
         fun write(bytes: ByteArray)
-        fun readAvailable(): ByteArray
+        fun readFrame(): IpcFrame?
     }
 
     private class WindowsPipeChannel(private val raf: RandomAccessFile) : IpcChannel {
         override fun write(bytes: ByteArray) {
             raf.write(bytes)
         }
-        override fun readAvailable(): ByteArray {
-            val header = ByteArray(8)
-            val r = raf.read(header)
-            if (r < 8) return ByteArray(0)
-            val len = ByteBuffer.wrap(header, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (len <= 0 || len > 1024 * 1024) return ByteArray(0)
-            val body = ByteArray(len)
-            raf.readFully(body)
-            return body
+        override fun readFrame(): IpcFrame? {
+            return try {
+                val header = ByteArray(8)
+                raf.readFully(header)
+                val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+                val opcode = bb.int
+                val len = bb.int
+                if (len < 0 || len > 1024 * 1024) return null
+                val body = ByteArray(len)
+                if (len > 0) raf.readFully(body)
+                IpcFrame(opcode, String(body, Charsets.UTF_8))
+            } catch (_: Exception) {
+                null
+            }
         }
         override fun close() {
             try { raf.close() } catch (_: Exception) {}
@@ -62,88 +102,194 @@ class DiscordRpcManager(
             val buf = ByteBuffer.wrap(bytes)
             while (buf.hasRemaining()) ch.write(buf)
         }
-        override fun readAvailable(): ByteArray {
-            val header = ByteBuffer.allocate(8)
-            var total = 0
-            while (total < 8) {
-                val n = ch.read(header)
-                if (n <= 0) return ByteArray(0)
-                total += n
+        override fun readFrame(): IpcFrame? {
+            return try {
+                val header = ByteBuffer.allocate(8)
+                while (header.hasRemaining()) {
+                    val n = ch.read(header)
+                    if (n <= 0) return null
+                }
+                header.flip()
+                header.order(ByteOrder.LITTLE_ENDIAN)
+                val opcode = header.int
+                val len = header.int
+                if (len < 0 || len > 1024 * 1024) return null
+                val body = ByteBuffer.allocate(len)
+                while (body.hasRemaining()) {
+                    val n = ch.read(body)
+                    if (n <= 0) break
+                }
+                IpcFrame(opcode, String(body.array(), 0, body.position(), Charsets.UTF_8))
+            } catch (_: Exception) {
+                null
             }
-            header.flip()
-            header.order(ByteOrder.LITTLE_ENDIAN)
-            header.int // opcode
-            val len = header.int
-            if (len <= 0 || len > 1024 * 1024) return ByteArray(0)
-            val body = ByteBuffer.allocate(len)
-            while (body.hasRemaining()) {
-                val n = ch.read(body)
-                if (n <= 0) break
-            }
-            return body.array()
         }
         override fun close() {
             try { ch.close() } catch (_: Exception) {}
         }
     }
 
-    fun setEnabled(enabled: Boolean, currentSong: Song? = null, isPlaying: Boolean = false, positionSec: Long = 0L, durationSec: Long = 0L) {
-        isEnabled = enabled
-        if (!enabled) {
-            scope.launch { clearAndDisconnect() }
-        } else if (currentSong != null) {
+    fun setClientId(
+        newClientId: String,
+        currentSong: Song? = lastSong,
+        isPlaying: Boolean = lastPlaying,
+        positionSec: Long = lastPositionSec,
+        durationSec: Long = lastDurationSec
+    ) {
+        val cleaned = newClientId.trim()
+        val changed = cleaned != clientId
+        clientId = cleaned
+        if (changed) {
+            scope.launch {
+                synchronized(lock) {
+                    closeConnection()
+                }
+                if (isEnabled) {
+                    connectAndSync(currentSong, isPlaying, positionSec, durationSec)
+                }
+            }
+        } else if (isEnabled) {
             updatePresence(currentSong, isPlaying, positionSec, durationSec)
         }
     }
 
-    fun updatePresence(song: Song?, isPlaying: Boolean, positionSec: Long, durationSec: Long) {
-        if (!isEnabled) return
-        scope.launch {
-            synchronized(lock) {
-                if (!isEnabled) return@synchronized
-                if (song == null) {
-                    sendClearActivity()
-                    return@synchronized
-                }
-                val ch = ensureConnected() ?: return@synchronized
-                try {
-                    val activity = buildActivityJson(song, isPlaying, positionSec, durationSec)
-                    val payload = JSONObject().apply {
-                        put("cmd", "SET_ACTIVITY")
-                        put("args", JSONObject().apply {
-                            put("pid", ProcessHandle.current().pid())
-                            put("activity", activity)
-                        })
-                        put("nonce", UUID.randomUUID().toString())
-                    }
-                    ch.write(encodeFrame(1, payload.toString()))
-                } catch (_: Exception) {
-                    closeConnection()
+    fun setEnabled(
+        enabled: Boolean,
+        currentSong: Song? = lastSong,
+        isPlaying: Boolean = lastPlaying,
+        positionSec: Long = lastPositionSec,
+        durationSec: Long = lastDurationSec
+    ) {
+        isEnabled = enabled
+        lastSong = currentSong
+        lastPlaying = isPlaying
+        lastPositionSec = positionSec
+        lastDurationSec = durationSec
+
+        if (!enabled) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            _status.value = DiscordRpcStatus.Disabled
+            scope.launch { clearAndDisconnect() }
+        } else {
+            if (!isValidClientId(clientId)) {
+                _status.value = DiscordRpcStatus.NeedsClientId
+                return
+            }
+            scope.launch {
+                connectAndSync(currentSong, isPlaying, positionSec, durationSec)
+            }
+            startReconnectLoop()
+        }
+    }
+
+    private fun startReconnectLoop() {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            while (isActive && isEnabled) {
+                delay(8000L)
+                if (!isEnabled || !isValidClientId(clientId)) continue
+                val needsConnect = synchronized(lock) { connection == null }
+                if (needsConnect) {
+                    connectAndSync(lastSong, lastPlaying, lastPositionSec, lastDurationSec)
                 }
             }
         }
     }
 
-    internal fun buildActivityJson(song: Song, isPlaying: Boolean, positionSec: Long, durationSec: Long): JSONObject {
-        val nowSec = System.currentTimeMillis() / 1000L
+    fun updatePresence(song: Song?, isPlaying: Boolean, positionSec: Long, durationSec: Long) {
+        lastSong = song
+        lastPlaying = isPlaying
+        lastPositionSec = positionSec
+        lastDurationSec = durationSec
+        if (!isEnabled) return
+        if (!isValidClientId(clientId)) {
+            _status.value = DiscordRpcStatus.NeedsClientId
+            return
+        }
+        scope.launch {
+            connectAndSync(song, isPlaying, positionSec, durationSec)
+        }
+    }
+
+    private fun connectAndSync(song: Song?, isPlaying: Boolean, positionSec: Long, durationSec: Long) {
+        synchronized(lock) {
+            if (!isEnabled) return
+            if (!isValidClientId(clientId)) {
+                _status.value = DiscordRpcStatus.NeedsClientId
+                return
+            }
+            val ch = ensureConnected() ?: return
+            if (song == null) {
+                sendClearActivityInternal(ch)
+                return
+            }
+            try {
+                val activity = buildActivityJson(song, isPlaying, positionSec, durationSec)
+                val payload = JSONObject().apply {
+                    put("cmd", "SET_ACTIVITY")
+                    put("args", JSONObject().apply {
+                        put("pid", ProcessHandle.current().pid())
+                        put("activity", activity)
+                    })
+                    put("nonce", UUID.randomUUID().toString())
+                }
+                ch.write(encodeFrame(1, payload.toString()))
+                val reply = ch.readFrame()
+                if (reply == null || reply.opcode == 2) {
+                    val errMsg = parseDiscordError(reply?.body) ?: "Discord cerró la conexión"
+                    _status.value = DiscordRpcStatus.Error(errMsg)
+                    closeConnection()
+                } else {
+                    val json = runCatching { JSONObject(reply.body) }.getOrNull()
+                    if (json?.optString("evt") == "ERROR") {
+                        val msg = json.optJSONObject("data")?.optString("message")?.ifBlank { "Error al enviar actividad" }
+                            ?: "Error al enviar actividad"
+                        _status.value = DiscordRpcStatus.Error(msg)
+                    }
+                }
+            } catch (e: Exception) {
+                _status.value = DiscordRpcStatus.WaitingForDiscord
+                closeConnection()
+            }
+        }
+    }
+
+    internal fun buildActivityJson(
+        song: Song,
+        isPlaying: Boolean,
+        positionSec: Long,
+        durationSec: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val rawTitle = song.title.trim().ifBlank { "Sin título" }
+        val safeDetails = ensureMinLength(rawTitle).take(128)
+
+        val rawState = buildString {
+            append(song.artist.trim().ifBlank { "Artista desconocido" })
+            if (song.album.isNotBlank() && !song.album.equals("Varios", ignoreCase = true)) {
+                append(" — ")
+                append(song.album.trim())
+            }
+            if (!isPlaying) append(" (En pausa)")
+        }
+        val safeState = ensureMinLength(rawState).take(128)
+
         return JSONObject().apply {
             put("type", 2) // LISTENING
-            put("details", song.title.ifBlank { "Sin título" }.take(128))
-            val artistAlbum = buildString {
-                append(song.artist.ifBlank { "Artista desconocido" })
-                if (song.album.isNotBlank()) {
-                    append(" — ")
-                    append(song.album)
-                }
-                if (!isPlaying) append(" (En pausa)")
+            put("details", safeDetails)
+            put("state", safeState)
+            val assets = JSONObject().apply {
+                put("large_text", ensureMinLength(song.album.ifBlank { "Boumusic Desktop" }).take(128))
             }
-            put("state", artistAlbum.take(128))
+            put("assets", assets)
             if (isPlaying) {
-                val startEpoch = (nowSec - positionSec.coerceAtLeast(0L)).coerceAtLeast(0L)
+                // Discord IPC requiere timestamps en MILISEGUNDOS (Unix epoch ms)
+                val startMs = (nowMs - positionSec.coerceAtLeast(0L) * 1000L).coerceAtLeast(0L)
                 val ts = JSONObject().apply {
-                    put("start", startEpoch)
+                    put("start", startMs)
                     if (durationSec > positionSec && durationSec > 0L) {
-                        put("end", startEpoch + durationSec)
+                        put("end", startMs + durationSec * 1000L)
                     }
                 }
                 put("timestamps", ts)
@@ -153,21 +299,23 @@ class DiscordRpcManager(
 
     fun shutdown() {
         isEnabled = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         synchronized(lock) {
-            sendClearActivity()
+            connection?.let { sendClearActivityInternal(it) }
             closeConnection()
         }
+        _status.value = DiscordRpcStatus.Disabled
     }
 
     private fun clearAndDisconnect() {
         synchronized(lock) {
-            sendClearActivity()
+            connection?.let { sendClearActivityInternal(it) }
             closeConnection()
         }
     }
 
-    private fun sendClearActivity() {
-        val ch = connection ?: return
+    private fun sendClearActivityInternal(ch: IpcChannel) {
         try {
             val payload = JSONObject().apply {
                 put("cmd", "SET_ACTIVITY")
@@ -178,6 +326,7 @@ class DiscordRpcManager(
                 put("nonce", UUID.randomUUID().toString())
             }
             ch.write(encodeFrame(1, payload.toString()))
+            ch.readFrame()
         } catch (_: Exception) {
             closeConnection()
         }
@@ -185,23 +334,77 @@ class DiscordRpcManager(
 
     private fun ensureConnected(): IpcChannel? {
         connection?.let { return it }
+        if (!isValidClientId(clientId)) {
+            _status.value = DiscordRpcStatus.NeedsClientId
+            return null
+        }
+
         val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
         val opened = if (isWindows) openWindowsPipe() else openUnixSocket()
-        if (opened != null) {
-            try {
-                val handshake = JSONObject().apply {
-                    put("v", 1)
-                    put("client_id", clientId)
-                }
-                opened.write(encodeFrame(0, handshake.toString()))
-                opened.readAvailable()
-                connection = opened
-                return opened
-            } catch (_: Exception) {
-                opened.close()
-            }
+        if (opened == null) {
+            _status.value = DiscordRpcStatus.WaitingForDiscord
+            return null
         }
-        return null
+
+        try {
+            val handshake = JSONObject().apply {
+                put("v", 1)
+                put("client_id", clientId)
+            }
+            opened.write(encodeFrame(0, handshake.toString()))
+            val reply = opened.readFrame()
+            if (reply == null) {
+                opened.close()
+                _status.value = DiscordRpcStatus.WaitingForDiscord
+                return null
+            }
+            if (reply.opcode == 2) {
+                val errMsg = parseDiscordError(reply.body) ?: "Client ID rechazado por Discord"
+                opened.close()
+                _status.value = DiscordRpcStatus.Error(errMsg)
+                return null
+            }
+
+            val json = runCatching { JSONObject(reply.body) }.getOrNull()
+            if (json?.optString("evt") == "ERROR") {
+                val errMsg = json.optJSONObject("data")?.optString("message") ?: "Error en handshake con Discord"
+                opened.close()
+                _status.value = DiscordRpcStatus.Error(errMsg)
+                return null
+            }
+
+            val username = json
+                ?.optJSONObject("data")
+                ?.optJSONObject("user")
+                ?.let { u -> u.optString("global_name").ifBlank { u.optString("username") } }
+                ?.takeIf { it.isNotBlank() }
+
+            connection = opened
+            _status.value = DiscordRpcStatus.Connected(username)
+            return opened
+        } catch (e: Exception) {
+            opened.close()
+            _status.value = DiscordRpcStatus.Error(e.message ?: "No se pudo conectar con Discord")
+            return null
+        }
+    }
+
+    private fun parseDiscordError(body: String?): String? {
+        if (body.isNullOrBlank()) return null
+        return try {
+            val json = JSONObject(body)
+            val msg = json.optString("message").ifBlank {
+                json.optJSONObject("data")?.optString("message") ?: ""
+            }
+            val code = json.optInt("code", -1)
+            when {
+                msg.isNotBlank() && code > 0 -> "$msg (código $code)"
+                msg.isNotBlank() -> msg
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun openWindowsPipe(): IpcChannel? {
@@ -252,5 +455,15 @@ class DiscordRpcManager(
         buf.putInt(data.size)
         buf.put(data)
         return buf.array()
+    }
+
+    companion object {
+        fun isValidClientId(id: String): Boolean {
+            val clean = id.trim()
+            return clean.length in 17..22 && clean.all { it.isDigit() }
+        }
+
+        private fun ensureMinLength(text: String): String =
+            if (text.length >= 2) text else "$text "
     }
 }

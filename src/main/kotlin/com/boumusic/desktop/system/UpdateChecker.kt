@@ -17,7 +17,7 @@ data class ReleaseUpdateInfo(
 
 object UpdateChecker {
 
-    const val CURRENT_VERSION = "2.3.0"
+    const val CURRENT_VERSION = "2.3.1"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/bouet21/Boumusic/releases/latest"
 
     private val client = OkHttpClient.Builder()

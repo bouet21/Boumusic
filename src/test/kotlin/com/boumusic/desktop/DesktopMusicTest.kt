@@ -630,8 +630,55 @@ class DesktopMusicTest {
         val frame = rpc.encodeFrame(1, samplePayload)
         assertEquals(8 + samplePayload.toByteArray(Charsets.UTF_8).size, frame.size)
         assertEquals(1.toByte(), frame[0])
+
+        // Verificar validación de Client ID
+        assertFalse(com.boumusic.desktop.system.DiscordRpcManager.isValidClientId(""))
+        assertFalse(com.boumusic.desktop.system.DiscordRpcManager.isValidClientId("abc123"))
+        assertTrue(com.boumusic.desktop.system.DiscordRpcManager.isValidClientId("1234567890123456789"))
+
+        // Verificar timestamps en milisegundos (Discord IPC spec) y padding mínimo de 2 caracteres
+        val song = Song(10L, "X", "Y", "Album", 200000L, "C:\\Music\\x.mp3")
+        val nowMs = 1750000000000L
+        val act = rpc.buildActivityJson(song, isPlaying = true, positionSec = 30L, durationSec = 200L, nowMs = nowMs)
+        assertEquals(2, act.getInt("type"))
+        assertTrue("details debe tener >= 2 chars", act.getString("details").length >= 2)
+        val ts = act.getJSONObject("timestamps")
+        assertEquals(nowMs - 30_000L, ts.getLong("start"))
+        assertEquals(nowMs - 30_000L + 200_000L, ts.getLong("end"))
+
         rpc.shutdown()
         assertFalse(rpc.isEnabled)
+    }
+
+    @Test
+    fun testAudioPlayerSpectrumReactsToBassAndMidFrequencies() {
+        val player = com.boumusic.desktop.audio.AudioPlayer()
+        val sampleRate = 44100f
+        val frames = 1024
+        val pcm = ByteArray(frames * 4) // stereo 16-bit LE
+
+        // Generar señal con grave (82 Hz -> banda 1) + medio (1080 Hz -> banda 8)
+        for (i in 0 until frames) {
+            val t = i / sampleRate.toDouble()
+            val sample = (0.45 * Math.sin(2.0 * Math.PI * 82.0 * t) + 0.35 * Math.sin(2.0 * Math.PI * 1080.0 * t))
+            val s16 = (sample * 32767.0).toInt().coerceIn(-32768, 32767)
+            val base = i * 4
+            pcm[base] = (s16 and 0xFF).toByte()
+            pcm[base + 1] = ((s16 shr 8) and 0xFF).toByte()
+            pcm[base + 2] = pcm[base]
+            pcm[base + 3] = pcm[base + 1]
+        }
+
+        // Dos pasadas (>33ms) para que el suavizado alcance nivel real
+        player.updateSpectrumFromPcm(pcm, pcm.size, 2, sampleRate)
+        Thread.sleep(45)
+        player.updateSpectrumFromPcm(pcm, pcm.size, 2, sampleRate)
+
+        val levels = player.spectrumLevels.value
+        assertEquals(16, levels.size)
+        assertTrue("La banda de graves (82 Hz) debe reaccionar con fuerza: ${levels[1]}", levels[1] > 0.45f)
+        assertTrue("La banda media (1080 Hz) debe reaccionar con fuerza: ${levels[8]}", levels[8] > 0.45f)
+        assertTrue("Las bandas sin señal (13.5 kHz) deben quedar mucho más bajas: ${levels[15]}", levels[15] < levels[1])
     }
 
     @Test

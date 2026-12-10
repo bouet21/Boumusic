@@ -95,13 +95,13 @@ fun PlayerBar(
             .background(DarkSurface)
     ) {
         // Visualizador de espectro de audio en tiempo real (#7)
-        if (isVisualizerEnabled && AppThemeState.animationsEnabled) {
+        if (isVisualizerEnabled) {
             AudioSpectrumStrip(
                 levels = spectrumLevels,
                 isPlaying = isPlaying,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(14.dp)
+                    .height(28.dp)
             )
         }
 
@@ -415,24 +415,72 @@ private fun AudioSpectrumStrip(
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val barBrush = Brush.horizontalGradient(listOf(NeonCyan, ElectricPurple, NeonCyan))
-    Canvas(modifier = modifier.background(DarkBackground.copy(alpha = 0.65f))) {
+    val peakCaps = remember { FloatArray(32) }
+    val barBrush = Brush.verticalGradient(listOf(NeonCyan, ElectricPurple))
+    val glowBrush = Brush.verticalGradient(listOf(NeonCyan.copy(alpha = 0.25f), Color.Transparent))
+
+    Canvas(modifier = modifier.background(DarkBackground.copy(alpha = 0.85f))) {
         val count = levels.size.coerceAtLeast(1)
-        val totalBars = count * 2 // espejo sutil para llenar todo el ancho con estética profesional
+        val totalBars = count * 2 // espejo estéreo: graves potentes en el centro y agudos hacia los extremos
         val gap = 4f
-        val barWidth = ((size.width - gap * (totalBars + 1)) / totalBars).coerceAtLeast(3f)
+        val barWidth = ((size.width - gap * (totalBars + 1)) / totalBars).coerceAtLeast(4f)
+        val maxH = (size.height - 4f).coerceAtLeast(4f)
+
+        // Línea base sutil
+        drawLine(
+            color = DarkCardBorder,
+            start = Offset(0f, size.height - 1f),
+            end = Offset(size.width, size.height - 1f),
+            strokeWidth = 1f
+        )
+
         for (i in 0 until totalBars) {
-            val bandIdx = if (i < count) i else (totalBars - 1 - i)
-            val raw = if (isPlaying) levels[bandIdx].coerceIn(0f, 1f) else 0.04f
-            val h = (size.height * (0.12f + raw * 0.88f)).coerceIn(2f, size.height)
+            // Graves en el centro (simétrico) para un aspecto visual equilibrado y vivo
+            val distFromCenter = if (i < count) (count - 1 - i) else (i - count)
+            val bandIdx = distFromCenter.coerceIn(0, count - 1)
+            val raw = if (isPlaying) levels[bandIdx].coerceIn(0f, 1f) else 0f
+
+            // Peak-hold suave
+            val prevPeak = peakCaps[i.coerceAtMost(peakCaps.lastIndex)]
+            val newPeak = if (raw >= prevPeak) raw else (prevPeak - 0.025f).coerceAtLeast(raw)
+            peakCaps[i.coerceAtMost(peakCaps.lastIndex)] = newPeak
+
+            val h = if (isPlaying) {
+                (maxH * (0.08f + raw * 0.92f)).coerceIn(3f, maxH)
+            } else {
+                3f
+            }
             val x = gap + i * (barWidth + gap)
+            val topY = size.height - h - 1f
+
+            if (isPlaying && raw > 0.05f) {
+                drawRoundRect(
+                    brush = glowBrush,
+                    topLeft = Offset(x - 1f, (topY - 3f).coerceAtLeast(0f)),
+                    size = Size(barWidth + 2f, (h + 3f).coerceAtMost(size.height)),
+                    cornerRadius = CornerRadius(3f, 3f)
+                )
+            }
+
             drawRoundRect(
                 brush = barBrush,
-                topLeft = Offset(x, size.height - h),
+                topLeft = Offset(x, topY),
                 size = Size(barWidth, h),
-                cornerRadius = CornerRadius(2f, 2f),
-                alpha = if (isPlaying) 0.85f else 0.25f
+                cornerRadius = CornerRadius(3f, 3f),
+                alpha = if (isPlaying) 0.92f else 0.25f
             )
+
+            // Punto de pico superior (peak-hold cap)
+            if (isPlaying && newPeak > 0.12f) {
+                val peakY = (size.height - (maxH * (0.08f + newPeak * 0.92f)) - 3f).coerceAtLeast(1f)
+                drawRoundRect(
+                    color = NeonCyan,
+                    topLeft = Offset(x, peakY),
+                    size = Size(barWidth, 2.2f),
+                    cornerRadius = CornerRadius(1.5f, 1.5f),
+                    alpha = 0.95f
+                )
+            }
         }
     }
 }

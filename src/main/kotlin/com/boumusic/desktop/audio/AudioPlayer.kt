@@ -62,6 +62,12 @@ class AudioPlayer {
     private val _spectrumLevels = MutableStateFlow(FloatArray(16))
     val spectrumLevels: StateFlow<FloatArray> = _spectrumLevels.asStateFlow()
     private val smoothedBands = FloatArray(16)
+    private val pcmRing = FloatArray(1024)
+    private var pcmRingPos = 0
+    private var pcmRingFilled = false
+    private val hannWindow = FloatArray(1024) { i ->
+        (0.5 * (1.0 - Math.cos(2.0 * Math.PI * i / 1023.0))).toFloat()
+    }
     private var lastSpectrumEmitMs = 0L
 
     val equalizer = DesktopEqualizer()
@@ -416,6 +422,9 @@ class AudioPlayer {
                     break
                 }
 
+                // Calcular espectro ANTES de aplicar el volumen del slider para que reaccione igual a cualquier volumen
+                updateSpectrumFromPcm(buffer, bytesRead, channels, sampleRate)
+
                 // Procesamiento instantáneo de ecualizador, volumen y ReplayGain en PCM
                 val gainDb = if (isReplayGainEnabled) currentReplayGainDb else null
                 val replayGainMultiplier = if (gainDb != null) {
@@ -425,7 +434,6 @@ class AudioPlayer {
                 }
                 val effectiveVol = (softwareVolume * replayGainMultiplier).coerceIn(0f, 1.25f)
                 equalizer.processPcmBuffer(buffer, bytesRead, channels, effectiveVol)
-                updateSpectrumFromPcm(buffer, bytesRead, channels)
 
                 line.write(buffer, 0, bytesRead)
                 totalBytesRead += bytesRead
@@ -531,46 +539,84 @@ class AudioPlayer {
 
     private fun resetSpectrum() {
         for (i in smoothedBands.indices) smoothedBands[i] = 0f
+        for (i in pcmRing.indices) pcmRing[i] = 0f
+        pcmRingPos = 0
+        pcmRingFilled = false
         _spectrumLevels.value = FloatArray(16)
     }
 
-    private fun updateSpectrumFromPcm(pcm: ByteArray, length: Int, channels: Int) {
-        val now = System.currentTimeMillis()
-        if (now - lastSpectrumEmitMs < 45L) return
-        lastSpectrumEmitMs = now
-
+    /**
+     * Analizador de espectro PCM en tiempo real (16 bandas logarítmicas de 55 Hz a 14 kHz):
+     * - Ventana Hann de 1024 muestras (~23ms a 44.1 kHz) para resolver graves profundos y agudos.
+     * - Escala perceptiva en dB + compensación de pendiente (pink-noise tilt) + suavizado rápido/lento.
+     */
+    internal fun updateSpectrumFromPcm(pcm: ByteArray, length: Int, channels: Int, sampleRate: Float = 44100f) {
         val frameBytes = (channels * 2).coerceAtLeast(2)
         val totalFrames = length / frameBytes
-        if (totalFrames < 32) return
+        if (totalFrames <= 0) return
 
-        val bandCount = 16
-        val out = FloatArray(bandCount)
-        val samplesToUse = minOf(totalFrames, 256)
-        // 16 bandas logarítmicas simuladas mediante correlación senoidal ligera (Goertzel-style) sobre PCM mono
-        for (b in 0 until bandCount) {
-            val freqNorm = 0.012 * Math.pow(1.26, b.toDouble()) // ~500Hz -> ~16kHz distribuido
-            val omega = 2.0 * Math.PI * freqNorm
-            val cosW = Math.cos(omega)
-            val sinW = Math.sin(omega)
-            var re = 0.0
-            var im = 0.0
-            var c = 1.0
-            var s = 0.0
-            for (i in 0 until samplesToUse) {
-                val byteIdx = i * frameBytes
-                val lo = pcm[byteIdx].toInt() and 0xFF
-                val hi = pcm[byteIdx + 1].toInt()
-                val sample = ((hi shl 8) or lo) / 32768.0
-                re += sample * c
-                im -= sample * s
-                val nextC = c * cosW - s * sinW
-                val nextS = s * cosW + c * sinW
-                c = nextC
-                s = nextS
+        // Acumular mezcla mono en ring-buffer de 1024 muestras
+        for (i in 0 until totalFrames) {
+            val base = i * frameBytes
+            val loL = pcm[base].toInt() and 0xFF
+            val hiL = pcm[base + 1].toInt()
+            var mono = ((hiL shl 8) or loL) / 32768f
+            if (channels >= 2 && base + 3 < length) {
+                val loR = pcm[base + 2].toInt() and 0xFF
+                val hiR = pcm[base + 3].toInt()
+                val right = ((hiR shl 8) or loR) / 32768f
+                mono = (mono + right) * 0.5f
             }
-            val mag = (Math.sqrt(re * re + im * im) / (samplesToUse * 0.18)).toFloat().coerceIn(0f, 1f)
+            pcmRing[pcmRingPos] = mono
+            pcmRingPos++
+            if (pcmRingPos >= pcmRing.size) {
+                pcmRingPos = 0
+                pcmRingFilled = true
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastSpectrumEmitMs < 33L) return // ~30 FPS
+        lastSpectrumEmitMs = now
+
+        val n = if (pcmRingFilled) pcmRing.size else pcmRingPos
+        if (n < 128) return
+
+        val sr = sampleRate.coerceIn(22050f, 192000f).toDouble()
+        val startIdx = if (pcmRingFilled) pcmRingPos else 0
+        val bandFreqsHz = doubleArrayOf(
+            55.0, 82.0, 120.0, 175.0,
+            250.0, 360.0, 520.0, 750.0,
+            1080.0, 1550.0, 2250.0, 3200.0,
+            4600.0, 6600.0, 9500.0, 13500.0
+        )
+
+        val out = FloatArray(16)
+        // Recorremos con paso 2 en frecuencias altas para ahorrar CPU manteniendo precisión total
+        for (b in 0 until 16) {
+            val freq = bandFreqsHz[b].coerceAtMost(sr * 0.45)
+            val omega = 2.0 * Math.PI * freq / sr
+            val coeff = 2.0 * Math.cos(omega)
+            var s1 = 0.0
+            var s2 = 0.0
+            for (i in 0 until n) {
+                val ringIdx = (startIdx + i) and 1023
+                val sample = pcmRing[ringIdx].toDouble() * hannWindow[i].toDouble()
+                val s0 = sample + coeff * s1 - s2
+                s2 = s1
+                s1 = s0
+            }
+            val power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).coerceAtLeast(0.0)
+            val mag = (Math.sqrt(power) / (n * 0.25)) * (1.0 + b * 0.28)
+            val db = 20.0 * Math.log10(mag + 1e-6)
+            val normalized = ((db + 50.0) / 44.0).toFloat().coerceIn(0f, 1f)
+
             val prev = smoothedBands[b]
-            val smooth = if (mag > prev) prev * 0.35f + mag * 0.65f else prev * 0.72f + mag * 0.28f
+            val smooth = if (normalized > prev) {
+                prev * 0.28f + normalized * 0.72f // ataque rápido
+            } else {
+                prev * 0.78f + normalized * 0.22f // caída suave
+            }
             smoothedBands[b] = smooth
             out[b] = smooth
         }

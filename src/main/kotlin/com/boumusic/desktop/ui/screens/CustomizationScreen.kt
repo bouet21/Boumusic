@@ -36,6 +36,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -44,7 +47,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,12 +70,15 @@ import com.boumusic.desktop.ui.theme.ElectricPurple
 import com.boumusic.desktop.ui.theme.NeonCyan
 import com.boumusic.desktop.ui.theme.TextPrimary
 import com.boumusic.desktop.ui.theme.TextSecondary
+import com.boumusic.desktop.system.DiscordRpcStatus
 import com.boumusic.desktop.system.UpdateChecker
 import com.boumusic.desktop.viewmodel.DesktopMusicViewModel
+import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.io.FilenameFilter
+import java.net.URI
 
 @Composable
 fun CustomizationScreen(
@@ -78,10 +86,13 @@ fun CustomizationScreen(
     modifier: Modifier = Modifier
 ) {
     val isDiscordRpcEnabled by viewModel.isDiscordRpcEnabled.collectAsState()
+    val discordClientId by viewModel.discordClientId.collectAsState()
+    val discordRpcStatus by viewModel.discordRpcStatus.collectAsState()
     val isVisualizerEnabled by viewModel.isVisualizerEnabled.collectAsState()
     val isAutoPlayEnabled by viewModel.isAutoPlayEnabled.collectAsState()
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsState()
     val updateStatusMessage by viewModel.updateStatusMessage.collectAsState()
+    var discordClientIdInput by remember(discordClientId) { mutableStateOf(discordClientId) }
 
     Column(
         modifier = modifier
@@ -430,27 +441,82 @@ fun CustomizationScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.SportsEsports, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text("Discord Rich Presence", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Muestra la canción que estás escuchando en tu perfil de Discord automáticamente", color = TextSecondary, fontSize = 12.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SportsEsports, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text("Discord Rich Presence", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            val (statusText, statusColor) = when (val st = discordRpcStatus) {
+                                is DiscordRpcStatus.Disabled -> "Muestra la canción que estás escuchando en tu perfil de Discord" to TextSecondary
+                                is DiscordRpcStatus.NeedsClientId -> "⚠️ Introduce tu Application ID de Discord (crea una app llamada 'Boumusic' en 10s)" to Color(0xFFFFD600)
+                                is DiscordRpcStatus.WaitingForDiscord -> "⏳ Esperando a Discord... Abre la app de escritorio de Discord" to Color(0xFFFFAB40)
+                                is DiscordRpcStatus.Connected -> "🟢 Conectado a Discord" + (st.username?.let { " como $it" } ?: "") to Color(0xFF00E676)
+                                is DiscordRpcStatus.Error -> "🔴 Error de Discord: ${st.message}" to Color(0xFFFF5252)
+                            }
+                            Text(statusText, color = statusColor, fontSize = 12.sp)
+                        }
+                    }
+                    Switch(
+                        checked = isDiscordRpcEnabled,
+                        onCheckedChange = { viewModel.setDiscordRpcEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = NeonCyan,
+                            checkedTrackColor = NeonCyan.copy(alpha = 0.3f)
+                        )
+                    )
+                }
+
+                if (isDiscordRpcEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(DarkSurfaceVariant)
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = discordClientIdInput,
+                            onValueChange = { discordClientIdInput = it.filter { ch -> ch.isDigit() }.take(22) },
+                            label = { Text("Discord Application ID", fontSize = 11.sp) },
+                            placeholder = { Text("Ej: 1234567890123456789", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = NeonCyan,
+                                unfocusedBorderColor = DarkCardBorder,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                        Button(
+                            onClick = { viewModel.setDiscordClientId(discordClientIdInput) },
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Conectar", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    if (Desktop.isDesktopSupported()) {
+                                        Desktop.getDesktop().browse(URI("https://discord.com/developers/applications"))
+                                    }
+                                } catch (_: Exception) {}
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Crear App ID", color = NeonCyan, fontSize = 12.sp)
+                        }
                     }
                 }
-                Switch(
-                    checked = isDiscordRpcEnabled,
-                    onCheckedChange = { viewModel.setDiscordRpcEnabled(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = NeonCyan,
-                        checkedTrackColor = NeonCyan.copy(alpha = 0.3f)
-                    )
-                )
             }
 
             Row(

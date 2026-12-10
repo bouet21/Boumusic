@@ -22,6 +22,7 @@ import com.boumusic.desktop.model.SongSortOrder
 import com.boumusic.desktop.sync.NetworkDevice
 import com.boumusic.desktop.sync.NetworkSyncManager
 import com.boumusic.desktop.system.DiscordRpcManager
+import com.boumusic.desktop.system.DiscordRpcStatus
 import com.boumusic.desktop.system.ReleaseUpdateInfo
 import com.boumusic.desktop.system.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
@@ -295,9 +296,27 @@ class DesktopMusicViewModel(
     }
 
     // DISCORD RICH PRESENCE (#6), VISUALIZADOR (#7) Y ACTUALIZADOR (#5)
-    val discordRpc = DiscordRpcManager()
+    private val _discordClientId = MutableStateFlow(repository.loadStringPref("discord_client_id", ""))
+    val discordClientId: StateFlow<String> = _discordClientId.asStateFlow()
+
+    val discordRpc = DiscordRpcManager(initialClientId = _discordClientId.value)
+    val discordRpcStatus: StateFlow<DiscordRpcStatus> = discordRpc.status
+
     private val _isDiscordRpcEnabled = MutableStateFlow(repository.loadBooleanPref("discord_rpc", false))
     val isDiscordRpcEnabled: StateFlow<Boolean> = _isDiscordRpcEnabled.asStateFlow()
+
+    fun setDiscordClientId(newId: String) {
+        val cleaned = newId.trim()
+        _discordClientId.value = cleaned
+        discordRpc.setClientId(
+            newClientId = cleaned,
+            currentSong = player.currentSong.value,
+            isPlaying = player.isPlaying.value,
+            positionSec = player.currentPositionSec.value,
+            durationSec = player.durationSec.value
+        )
+        scope.launch { repository.saveStringPref("discord_client_id", cleaned) }
+    }
 
     fun setDiscordRpcEnabled(enabled: Boolean) {
         _isDiscordRpcEnabled.value = enabled
@@ -664,6 +683,14 @@ class DesktopMusicViewModel(
 
     fun seekTo(seconds: Long) {
         player.seekTo(seconds)
+        if (_isDiscordRpcEnabled.value) {
+            discordRpc.updatePresence(
+                song = player.currentSong.value,
+                isPlaying = player.isPlaying.value,
+                positionSec = seconds,
+                durationSec = player.durationSec.value
+            )
+        }
     }
 
     // TEMPORIZADOR DE APAGADO (SLEEP TIMER)
@@ -1502,19 +1529,20 @@ class DesktopMusicViewModel(
             }
         }
 
-        // Mantener Discord Rich Presence sincronizado con la reproducción actual
+        // Mantener Discord Rich Presence sincronizado con la reproducción actual (canción, play/pause y duración detectada)
         scope.launch {
-            combine(player.currentSong, player.isPlaying) { song, playing -> song to playing }
-                .collect { (song, playing) ->
-                    if (_isDiscordRpcEnabled.value) {
-                        discordRpc.updatePresence(
-                            song = song,
-                            isPlaying = playing,
-                            positionSec = player.currentPositionSec.value,
-                            durationSec = player.durationSec.value
-                        )
-                    }
+            combine(player.currentSong, player.isPlaying, player.durationSec) { song, playing, dur ->
+                Triple(song, playing, dur)
+            }.collect { (song, playing, dur) ->
+                if (_isDiscordRpcEnabled.value) {
+                    discordRpc.updatePresence(
+                        song = song,
+                        isPlaying = playing,
+                        positionSec = player.currentPositionSec.value,
+                        durationSec = dur
+                    )
                 }
+            }
         }
     }
 }
