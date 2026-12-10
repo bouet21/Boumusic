@@ -296,7 +296,10 @@ class DesktopMusicViewModel(
     }
 
     // DISCORD RICH PRESENCE (#6), VISUALIZADOR (#7) Y ACTUALIZADOR (#5)
-    private val _discordClientId = MutableStateFlow(repository.loadStringPref("discord_client_id", ""))
+    private val _discordClientId = MutableStateFlow(
+        repository.loadStringPref("discord_client_id", DiscordRpcManager.DEFAULT_CLIENT_ID)
+            .ifBlank { DiscordRpcManager.DEFAULT_CLIENT_ID }
+    )
     val discordClientId: StateFlow<String> = _discordClientId.asStateFlow()
 
     val discordRpc = DiscordRpcManager(initialClientId = _discordClientId.value)
@@ -306,7 +309,7 @@ class DesktopMusicViewModel(
     val isDiscordRpcEnabled: StateFlow<Boolean> = _isDiscordRpcEnabled.asStateFlow()
 
     fun setDiscordClientId(newId: String) {
-        val cleaned = newId.trim()
+        val cleaned = newId.trim().ifBlank { DiscordRpcManager.DEFAULT_CLIENT_ID }
         _discordClientId.value = cleaned
         discordRpc.setClientId(
             newClientId = cleaned,

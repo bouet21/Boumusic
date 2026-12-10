@@ -38,7 +38,7 @@ sealed class DiscordRpcStatus {
  * - Reconecta automáticamente si Discord se abre después de Boumusic.
  */
 class DiscordRpcManager(
-    initialClientId: String = ""
+    initialClientId: String = DEFAULT_CLIENT_ID
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val lock = Any()
@@ -458,6 +458,8 @@ class DiscordRpcManager(
     }
 
     companion object {
+        const val DEFAULT_CLIENT_ID = "1580709355861442592"
+
         fun isValidClientId(id: String): Boolean {
             val clean = id.trim()
             return clean.length in 17..22 && clean.all { it.isDigit() }
