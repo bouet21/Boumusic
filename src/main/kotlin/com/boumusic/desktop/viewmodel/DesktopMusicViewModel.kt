@@ -1516,7 +1516,8 @@ class DesktopMusicViewModel(
         scope.launch {
             _savedServers.value = repository.loadSavedServers()
             _playlists.value = repository.loadPlaylists()
-            _favoriteSongIds.value = repository.loadFavoriteSongIds()
+            val loadedFavs = repository.loadFavoriteSongIds()
+            _favoriteSongIds.update { it + loadedFavs }
             if (cached.isEmpty()) {
                 _songs.value = repository.scanLocalSongs()
             }
