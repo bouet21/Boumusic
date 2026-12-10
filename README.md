@@ -1,6 +1,6 @@
 # 🖥️ Boumusic Desktop — Reproductor de Música Moderno y Ligero (Windows & Linux)
 
-[![Release](https://img.shields.io/github/v/release/bouet21/Boumusic?color=00F5D4&label=Versi%C3%B3n%20Oficial%20v2.2.0)](https://github.com/bouet21/Boumusic/releases/latest)
+[![Release](https://img.shields.io/github/v/release/bouet21/Boumusic?color=00F5D4&label=Versi%C3%B3n%20Oficial%20v2.3.0)](https://github.com/bouet21/Boumusic/releases/latest)
 [![Platform](https://img.shields.io/badge/Plataforma-Windows%20%7C%20Linux-7B2CBF)](#)
 [![Compose Desktop](https://img.shields.io/badge/Compose%20Multiplatform-1.6.11-brightgreen)](https://www.jetbrains.com/lp/compose-multiplatform/)
 [![Audio](https://img.shields.io/badge/Audio-Gapless%20%7C%20ReplayGain%20%7C%20Biquad%20EQ-00F5D4)](#)
@@ -36,6 +36,26 @@
 ![Personalización de Temas y Fondos](docs/screenshots/4_customization_themes.svg)
 
 </div>
+
+---
+
+## 🆕 Novedades de la v2.3.0
+
+* ❤️ **Favoritas y Listas Inteligentes**:
+  * Botón de **Me gusta (❤️)** en la barra del reproductor y en cada pista de la biblioteca (persistido e incluido en las copias de seguridad JSON).
+  * **4 Listas Inteligentes** automáticas: *❤️ Favoritas*, *🆕 Añadidas recientemente*, *🔥 Más escuchadas* y *✨ Nunca escuchadas*.
+* 🏷️ **Editor de Metadatos y Carátulas HD**:
+  * Nueva opción **"Editar metadatos y carátula"** en el menú de 3 puntitos (`⋮`) de pistas locales con autocompletado online de metadatos y carátula HD, selector local e incrustación sin recodificar (`-c:a copy`).
+* 📊 **Visualizador de Audio en Tiempo Real**:
+  * Espectro neón reactivo al audio PCM en directo integrado en la barra del reproductor (activable desde *Personalización*).
+* 🎮 **Discord Rich Presence**:
+  * Integración nativa vía IPC local (Windows Named Pipe y Linux Unix Domain Socket, sin librerías externas) que muestra tu canción y progreso en Discord.
+* 📥 **Descargador Pro**:
+  * Nuevos toggles para **incrustar carátula HD**, **organizar en subcarpetas de álbum/playlist** (local y SMB/FTP/WebDAV) y **auto-crear playlist** al usar *Descargar todas*.
+* 🔀 **Radio Infinita / Auto-play Inteligente**:
+  * Al terminar la cola sin repetición activa, añade automáticamente canciones similares de tu biblioteca (por artista, género o álbum).
+* 🔄 **Buscador de Actualizaciones Integrado**:
+  * Comprobación silenciosa al arrancar y botón manual en *Personalización* conectado directamente a GitHub Releases.
 
 ---
 
@@ -96,15 +116,15 @@ A diferencia de los reproductores modernos construidos sobre Electron o navegado
 
 ---
 
-## 📲 Descarga Directa (v2.2.0)
+## 📲 Descarga Directa (v2.3.0)
 
 | Sistema | Paquete | Enlace de Descarga |
 | :--- | :--- | :--- |
-| **Windows x64** 🪟 | **Instalador Guiado (Setup EXE)** | 👉 **[Descargar Boumusic-2.2.0-Setup.exe](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0-Setup.exe)** |
-| **Windows x64** 🪟 | **Instalador Windows (MSI)** | 👉 **[Descargar Boumusic-2.2.0.msi](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0.msi)** |
-| **Windows x64** 🪟 | **Portable (ZIP)** | 👉 **[Descargar Boumusic-Desktop-v2.2.0-windows-x64.zip](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-Desktop-v2.2.0-windows-x64.zip)** |
-| **Linux x64** 🐧 | **AppImage Autónomo (Sin requerir Java)** | 👉 **[Descargar Boumusic-2.2.0-x86_64.AppImage](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0-x86_64.AppImage)** |
-| **Linux x64** 🐧 | **Paquete Portable (Tarball + JRE embebido)** | 👉 **[Descargar Boumusic-2.2.0-linux-x64.tar.gz](https://github.com/bouet21/Boumusic/releases/download/v2.2.0/Boumusic-2.2.0-linux-x64.tar.gz)** |
+| **Windows x64** 🪟 | **Instalador Guiado (Setup EXE)** | 👉 **[Descargar Boumusic-2.3.0-Setup.exe](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0-Setup.exe)** |
+| **Windows x64** 🪟 | **Instalador Windows (MSI)** | 👉 **[Descargar Boumusic-2.3.0.msi](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0.msi)** |
+| **Windows x64** 🪟 | **Portable (ZIP)** | 👉 **[Descargar Boumusic-Desktop-v2.3.0-windows-x64.zip](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-Desktop-v2.3.0-windows-x64.zip)** |
+| **Linux x64** 🐧 | **AppImage Autónomo (Sin requerir Java)** | 👉 **[Descargar Boumusic-2.3.0-x86_64.AppImage](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0-x86_64.AppImage)** |
+| **Linux x64** 🐧 | **Paquete Portable (Tarball + JRE embebido)** | 👉 **[Descargar Boumusic-2.3.0-linux-x64.tar.gz](https://github.com/bouet21/Boumusic/releases/download/v2.3.0/Boumusic-2.3.0-linux-x64.tar.gz)** |
 
 *(Consulta todas las versiones anteriores en la sección de [Releases de GitHub](https://github.com/bouet21/Boumusic/releases) o revisa el historial detallado en [CHANGELOG.md](CHANGELOG.md)).*
 
@@ -113,11 +133,11 @@ A diferencia de los reproductores modernos construidos sobre Electron o navegado
 Para verificar que tus archivos descargados son auténticos y no han sufrido alteraciones:
 
 ```text
-5e8565a7131ee00064f14f0b1892f82dadb2983f55ffab6930f7d9c08bcd15a3  Boumusic-2.2.0-Setup.exe
-f4fd7a31c733d4baf3a8dd3a2bdedf93de2d2206bd6f41a85703c06df74315cc  Boumusic-2.2.0.msi
-921cf53ab688c73eb1a89e3ead0506486e5462ead4ef07635e80cc51c7b351ef  Boumusic-Desktop-v2.2.0-windows-x64.zip
-5bb48dfed90c1970bfd1d38233c587f2fcc7c8a9ffbdd93b8c982d8c3e15afee  Boumusic-2.2.0-x86_64.AppImage
-8442e2205f836fb02fc733c41f5e48f76b532c02818960018b3c80b16efd1cb0  Boumusic-2.2.0-linux-x64.tar.gz
+7d85f66f0425b2f5c563629491597b936e6515f9e9638ba8631d6af5f71e2634  Boumusic-2.3.0-Setup.exe
+95f62c83b8d95dc18158b6da2bf971b601a95bd8fe24b7d4ef622cf1bd556493  Boumusic-2.3.0.msi
+eb8bc38f2b6f334655db098d8475ea3e0888baaf929f74a60ee22224945876e3  Boumusic-Desktop-v2.3.0-windows-x64.zip
+8645ece46dd52415275fa07fff017617fce2f8b47c051d52bb30eb146d7e8c0a  Boumusic-2.3.0-x86_64.AppImage
+535c923971bb8a3036cf416c12e0fba89d6d8eb70829e9a86468654246f91871  Boumusic-2.3.0-linux-x64.tar.gz
 ```
 
 ---
@@ -194,12 +214,12 @@ Boumusic Desktop utiliza el plugin oficial de Compose Desktop con `jpackage`:
 * **Generación de AppImage para Linux (x86_64)**:
   ```bash
   ./scripts/build-linux-appimage.sh
-  # Genera Boumusic-2.2.0-x86_64.AppImage
+  # Genera Boumusic-2.3.0-x86_64.AppImage
   ```
 * **Generación de Tarball portable para Linux**:
   ```bash
   ./scripts/build-linux-tarball.sh
-  # Genera Boumusic-2.2.0-linux-x64.tar.gz
+  # Genera Boumusic-2.3.0-linux-x64.tar.gz
   ```
 
 ---
@@ -213,6 +233,7 @@ Boumusic Desktop utiliza el plugin oficial de Compose Desktop con `jpackage`:
 - [x] Almacenamiento seguro de credenciales con cifrado AES-GCM.
 - [x] Empaquetado automatizado en CI para Windows (EXE/MSI/ZIP) y Linux (AppImage/Tarball).
 - [x] Borrado de canciones locales y remotas con confirmación y descarga automática de FFmpeg.
+- [x] Favoritas, Listas Inteligentes, Editor de Metadatos/Carátulas HD, Visualizador PCM, Discord Rich Presence, Radio Infinita y Actualizador GitHub.
 - [ ] Soporte para macOS (Apple Silicon y x86_64).
 - [ ] Control remoto LAN vía WebSocket desde Boumusic Android.
 
