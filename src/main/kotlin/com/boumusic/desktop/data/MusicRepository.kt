@@ -302,4 +302,52 @@ class MusicRepository {
             e.printStackTrace()
         }
     }
+
+    suspend fun loadFavoriteSongIds(): Set<Long> = withContext(Dispatchers.IO) {
+        if (!configFile.exists()) return@withContext emptySet()
+        try {
+            val root = JSONObject(configFile.readText(Charsets.UTF_8))
+            val arr = root.optJSONArray("favorites") ?: return@withContext emptySet()
+            val set = mutableSetOf<Long>()
+            for (i in 0 until arr.length()) set.add(arr.getLong(i))
+            set
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    suspend fun saveFavoriteSongIds(ids: Set<Long>) = withContext(Dispatchers.IO) {
+        try {
+            val root = if (configFile.exists()) JSONObject(configFile.readText(Charsets.UTF_8)) else JSONObject()
+            val arr = JSONArray()
+            ids.forEach { arr.put(it) }
+            root.put("favorites", arr)
+            configFile.writeText(root.toString(2), Charsets.UTF_8)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    fun loadBooleanPref(key: String, default: Boolean): Boolean {
+        if (!configFile.exists()) return default
+        return try {
+            val root = JSONObject(configFile.readText(Charsets.UTF_8))
+            val prefs = root.optJSONObject("prefs") ?: return default
+            prefs.optBoolean(key, default)
+        } catch (_: Exception) {
+            default
+        }
+    }
+
+    suspend fun saveBooleanPref(key: String, value: Boolean) = withContext(Dispatchers.IO) {
+        try {
+            val root = if (configFile.exists()) JSONObject(configFile.readText(Charsets.UTF_8)) else JSONObject()
+            val prefs = root.optJSONObject("prefs") ?: JSONObject()
+            prefs.put(key, value)
+            root.put("prefs", prefs)
+            configFile.writeText(root.toString(2), Charsets.UTF_8)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
 }

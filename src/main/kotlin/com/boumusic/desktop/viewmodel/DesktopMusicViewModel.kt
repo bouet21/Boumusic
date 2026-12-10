@@ -2,6 +2,7 @@ package com.boumusic.desktop.viewmodel
 
 import com.boumusic.desktop.audio.AudioMetadataHelper
 import com.boumusic.desktop.audio.AudioPlayer
+import com.boumusic.desktop.audio.AudioTagEditor
 import com.boumusic.desktop.data.BackupManager
 import com.boumusic.desktop.data.HistoryAndStatsManager
 import com.boumusic.desktop.data.MusicRepository
@@ -20,6 +21,9 @@ import com.boumusic.desktop.model.Song
 import com.boumusic.desktop.model.SongSortOrder
 import com.boumusic.desktop.sync.NetworkDevice
 import com.boumusic.desktop.sync.NetworkSyncManager
+import com.boumusic.desktop.system.DiscordRpcManager
+import com.boumusic.desktop.system.ReleaseUpdateInfo
+import com.boumusic.desktop.system.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,6 +71,13 @@ enum class LibrarySubTab(val title: String) {
     ARTISTS("Artistas"),
     ALBUMS("Álbumes"),
     GENRES("Géneros")
+}
+
+enum class SmartPlaylistType(val id: String, val title: String, val subtitle: String) {
+    FAVORITES("smart_favorites", "❤️ Favoritas", "Canciones que marcaste con Me gusta"),
+    RECENTLY_ADDED("smart_recent", "🆕 Añadidas recientemente", "Últimas canciones en tu biblioteca"),
+    MOST_PLAYED("smart_most_played", "🔥 Más escuchadas", "Tus temas más reproducidos"),
+    NEVER_PLAYED("smart_never_played", "✨ Nunca escuchadas", "Joyas pendientes de descubrir")
 }
 
 class DesktopMusicViewModel(
@@ -209,6 +220,137 @@ class DesktopMusicViewModel(
 
     private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
     val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
+
+    // RADIO INFINITA / AUTO-PLAY (#10)
+    private val _isAutoPlayEnabled = MutableStateFlow(repository.loadBooleanPref("auto_play", true))
+    val isAutoPlayEnabled: StateFlow<Boolean> = _isAutoPlayEnabled.asStateFlow()
+
+    fun toggleAutoPlay() {
+        val next = !_isAutoPlayEnabled.value
+        _isAutoPlayEnabled.value = next
+        scope.launch { repository.saveBooleanPref("auto_play", next) }
+    }
+
+    // FAVORITAS Y LISTAS INTELIGENTES (#3)
+    private val _favoriteSongIds = MutableStateFlow<Set<Long>>(emptySet())
+    val favoriteSongIds: StateFlow<Set<Long>> = _favoriteSongIds.asStateFlow()
+
+    private val _selectedSmartPlaylist = MutableStateFlow<SmartPlaylistType?>(null)
+    val selectedSmartPlaylist: StateFlow<SmartPlaylistType?> = _selectedSmartPlaylist.asStateFlow()
+
+    fun selectSmartPlaylist(type: SmartPlaylistType?) {
+        _selectedSmartPlaylist.value = type
+        if (type != null) _selectedPlaylist.value = null
+    }
+
+    fun isFavorite(songId: Long): Boolean = _favoriteSongIds.value.contains(songId)
+
+    fun toggleFavorite(song: Song) {
+        val updated = _favoriteSongIds.value.toMutableSet()
+        if (!updated.add(song.id)) updated.remove(song.id)
+        _favoriteSongIds.value = updated
+        scope.launch { repository.saveFavoriteSongIds(updated) }
+    }
+
+    fun getSmartPlaylistSongs(type: SmartPlaylistType): List<Song> {
+        val all = _songs.value
+        return when (type) {
+            SmartPlaylistType.FAVORITES -> {
+                val favs = _favoriteSongIds.value
+                all.filter { it.id in favs }
+            }
+            SmartPlaylistType.RECENTLY_ADDED -> {
+                all.sortedByDescending {
+                    val f = File(it.path)
+                    if (f.exists()) f.lastModified() else it.id
+                }.take(50)
+            }
+            SmartPlaylistType.MOST_PLAYED -> {
+                val topIds = historyManager.getMostPlayedSongIds(50)
+                val songMap = all.associateBy { it.id }
+                topIds.mapNotNull { songMap[it] }
+            }
+            SmartPlaylistType.NEVER_PLAYED -> {
+                val played = historyManager.getAllPlayedSongIds()
+                all.filter { it.id !in played }
+            }
+        }
+    }
+
+    internal fun pickAutoPlayNextSong(reference: Song?, excludeIds: Set<Long>): Song? {
+        val library = _songs.value
+        if (library.isEmpty()) return null
+        val freshPool = library.filter { it.id !in excludeIds && it.id != reference?.id }
+        val pool = if (freshPool.isNotEmpty()) freshPool else library.filter { it.id != reference?.id }
+        if (pool.isEmpty()) return null
+        if (reference == null) return pool.random()
+
+        return pool.maxByOrNull { cand ->
+            var score = (0..25).random()
+            if (reference.artist.isNotBlank() && cand.artist.equals(reference.artist, ignoreCase = true)) score += 50
+            if (reference.genre.isNotBlank() && cand.genre.equals(reference.genre, ignoreCase = true)) score += 30
+            if (reference.album.isNotBlank() && cand.album.equals(reference.album, ignoreCase = true)) score += 20
+            score
+        }
+    }
+
+    // DISCORD RICH PRESENCE (#6), VISUALIZADOR (#7) Y ACTUALIZADOR (#5)
+    val discordRpc = DiscordRpcManager()
+    private val _isDiscordRpcEnabled = MutableStateFlow(repository.loadBooleanPref("discord_rpc", false))
+    val isDiscordRpcEnabled: StateFlow<Boolean> = _isDiscordRpcEnabled.asStateFlow()
+
+    fun setDiscordRpcEnabled(enabled: Boolean) {
+        _isDiscordRpcEnabled.value = enabled
+        discordRpc.setEnabled(
+            enabled = enabled,
+            currentSong = player.currentSong.value,
+            isPlaying = player.isPlaying.value,
+            positionSec = player.currentPositionSec.value,
+            durationSec = player.durationSec.value
+        )
+        scope.launch { repository.saveBooleanPref("discord_rpc", enabled) }
+    }
+
+    private val _isVisualizerEnabled = MutableStateFlow(repository.loadBooleanPref("visualizer_enabled", true))
+    val isVisualizerEnabled: StateFlow<Boolean> = _isVisualizerEnabled.asStateFlow()
+
+    fun setVisualizerEnabled(enabled: Boolean) {
+        _isVisualizerEnabled.value = enabled
+        scope.launch { repository.saveBooleanPref("visualizer_enabled", enabled) }
+    }
+
+    private val _availableUpdate = MutableStateFlow<ReleaseUpdateInfo?>(null)
+    val availableUpdate: StateFlow<ReleaseUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdates = MutableStateFlow(false)
+    val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
+
+    private val _updateStatusMessage = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_isCheckingUpdates.value) return
+        scope.launch {
+            _isCheckingUpdates.value = true
+            if (!silent) _updateStatusMessage.value = "Comprobando última versión en GitHub..."
+            val res = UpdateChecker.checkForUpdates()
+            res.onSuccess { info ->
+                if (info != null) {
+                    _availableUpdate.value = info
+                    if (!silent) _updateStatusMessage.value = "Nueva versión disponible: ${info.versionTag}"
+                } else if (!silent) {
+                    _updateStatusMessage.value = "Ya tienes la última versión (v${UpdateChecker.CURRENT_VERSION})"
+                }
+            }.onFailure { err ->
+                if (!silent) _updateStatusMessage.value = "No se pudo comprobar: ${err.message}"
+            }
+            _isCheckingUpdates.value = false
+        }
+    }
 
     // Historial secuencial de pistas reproducidas (permite navegación hacia atrás determinista)
     private val playHistory = mutableListOf<Song>()
@@ -372,6 +514,20 @@ class DesktopMusicViewModel(
             if (currentIndex + 1 >= q.size) {
                 if (_repeatMode.value == RepeatMode.ALL || fromUser) {
                     currentIndex = 0
+                } else if (_isAutoPlayEnabled.value) {
+                    val recentIds = (playHistory.takeLast(15).map { it.id } + q.map { it.id }).toSet()
+                    val radioNext = pickAutoPlayNextSong(q.getOrNull(currentIndex), recentIds)
+                    if (radioNext != null) {
+                        val updatedQueue = q + radioNext
+                        _playbackQueue.value = updatedQueue
+                        currentIndex = updatedQueue.lastIndex
+                        pushToHistory(radioNext)
+                        playSongInternal(radioNext)
+                        return
+                    } else {
+                        player.stop()
+                        return
+                    }
                 } else {
                     player.stop()
                     return
@@ -539,7 +695,42 @@ class DesktopMusicViewModel(
     val showSongDetailsDialog = MutableStateFlow<Song?>(null)
     val showAddToPlaylistDialog = MutableStateFlow<Song?>(null)
     val showDeleteSongDialog = MutableStateFlow<Song?>(null)
+    val showTagEditorDialog = MutableStateFlow<Song?>(null)
     val deleteSongError = MutableStateFlow<String?>(null)
+
+    fun editSongTags(
+        song: Song,
+        newTitle: String,
+        newArtist: String,
+        newAlbum: String,
+        newGenre: String,
+        coverUrl: String? = null,
+        localCoverFile: File? = null,
+        onResult: (Result<Song>) -> Unit
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val wasPlayingCurrent = player.currentSong.value?.path?.equals(song.path, ignoreCase = true) == true
+            if (wasPlayingCurrent) {
+                player.stop()
+            }
+            val res = AudioTagEditor.writeTagsToFile(
+                ffmpegBinary = downloaderEngine.getFfmpegBinary(),
+                song = song,
+                newTitle = newTitle,
+                newArtist = newArtist,
+                newAlbum = newAlbum,
+                newGenre = newGenre,
+                coverUrl = coverUrl,
+                localCoverFile = localCoverFile
+            )
+            res.onSuccess { updated ->
+                repository.upsertCachedSong(updated)
+                _songs.update { list -> list.map { if (it.path.equals(updated.path, ignoreCase = true)) updated else it } }
+                _playbackQueue.update { q -> q.map { if (it.path.equals(updated.path, ignoreCase = true)) updated else it } }
+            }
+            onResult(res)
+        }
+    }
 
     fun deleteSong(song: Song, onResult: ((Result<Unit>) -> Unit)? = null) {
         scope.launch(Dispatchers.IO) {
@@ -927,7 +1118,11 @@ class DesktopMusicViewModel(
     // BACKUP & SYNC
     fun exportBackup(destFile: File): Boolean {
         return try {
-            val json = BackupManager.generateBackupJson(_savedServers.value, _playlists.value)
+            val json = BackupManager.generateBackupJson(
+                servers = _savedServers.value,
+                playlists = _playlists.value,
+                favoriteSongIds = _favoriteSongIds.value
+            )
             destFile.writeText(json, Charsets.UTF_8)
             true
         } catch (e: Exception) {
@@ -955,6 +1150,12 @@ class DesktopMusicViewModel(
                 }
                 _playlists.value = current
                 repository.savePlaylists(current)
+
+                if (data.favoriteSongIds.isNotEmpty()) {
+                    val mergedFavs = _favoriteSongIds.value + data.favoriteSongIds
+                    _favoriteSongIds.value = mergedFavs
+                    repository.saveFavoriteSongIds(mergedFavs)
+                }
             }
             true
         } catch (e: Exception) {
@@ -988,6 +1189,19 @@ class DesktopMusicViewModel(
 
     private val _downloadTasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloadTasks: StateFlow<List<DownloadTask>> = _downloadTasks.asStateFlow()
+
+    // OPCIONES PRO DEL DESCARGADOR (#8)
+    private val _downloadEmbedCover = MutableStateFlow(true)
+    val downloadEmbedCover: StateFlow<Boolean> = _downloadEmbedCover.asStateFlow()
+    fun setDownloadEmbedCover(enabled: Boolean) { _downloadEmbedCover.value = enabled }
+
+    private val _downloadOrganizeByFolder = MutableStateFlow(false)
+    val downloadOrganizeByFolder: StateFlow<Boolean> = _downloadOrganizeByFolder.asStateFlow()
+    fun setDownloadOrganizeByFolder(enabled: Boolean) { _downloadOrganizeByFolder.value = enabled }
+
+    private val _downloadAutoCreatePlaylist = MutableStateFlow(false)
+    val downloadAutoCreatePlaylist: StateFlow<Boolean> = _downloadAutoCreatePlaylist.asStateFlow()
+    fun setDownloadAutoCreatePlaylist(enabled: Boolean) { _downloadAutoCreatePlaylist.value = enabled }
 
     private val downloadSemaphore = Semaphore(3)
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
@@ -1067,12 +1281,23 @@ class DesktopMusicViewModel(
     private fun isTaskActive(stage: DownloadStage): Boolean =
         stage != DownloadStage.COMPLETED && stage != DownloadStage.ERROR
 
-    fun startDownload(track: DownloadTrackItem, customDest: DownloadDestination? = null) {
+    fun startDownload(
+        track: DownloadTrackItem,
+        customDest: DownloadDestination? = null,
+        subfolderOverride: String? = null,
+        onCompletedFile: ((File?) -> Unit)? = null
+    ) {
         val dest = customDest ?: _selectedDestination.value
         val existingActive = _downloadTasks.value.any {
             it.track.id == track.id && isTaskActive(it.stage)
         }
         if (existingActive) return
+
+        val embedCover = _downloadEmbedCover.value
+        val effectiveSubfolder = subfolderOverride ?: if (_downloadOrganizeByFolder.value) {
+            track.album.takeIf { it.isNotBlank() && !it.equals("YouTube", ignoreCase = true) && !it.equals("YouTube Stream", ignoreCase = true) }
+                ?: track.artist.takeIf { it.isNotBlank() && !it.equals("Desconocido", ignoreCase = true) }
+        } else null
 
         val task = DownloadTask(
             id = UUID.randomUUID().toString(),
@@ -1088,7 +1313,11 @@ class DesktopMusicViewModel(
         val job = scope.launch {
             try {
                 downloadSemaphore.withPermit {
-                    val result = downloaderEngine.executeDownload(task) { updated ->
+                    val result = downloaderEngine.executeDownload(
+                        task = task,
+                        embedCoverArt = embedCover,
+                        subfolderName = effectiveSubfolder
+                    ) { updated ->
                         _downloadTasks.update { current ->
                             val idx = current.indexOfFirst { it.id == updated.id }
                             if (idx != -1) {
@@ -1101,6 +1330,9 @@ class DesktopMusicViewModel(
                     if (result.isSuccess && dest.type == DestinationType.LOCAL) {
                         val updatedSongs = withContext(Dispatchers.IO) { repository.loadCachedSongs() }
                         _songs.value = updatedSongs
+                        onCompletedFile?.invoke(result.getOrNull())
+                    } else {
+                        onCompletedFile?.invoke(null)
                     }
                 }
             } finally {
@@ -1116,9 +1348,43 @@ class DesktopMusicViewModel(
     }
 
     fun startDownloadAll(tracks: List<DownloadTrackItem>, customDest: DownloadDestination? = null) {
+        if (tracks.isEmpty()) return
         val dest = customDest ?: _selectedDestination.value
+        val shouldCreatePlaylist = _downloadAutoCreatePlaylist.value && dest.type == DestinationType.LOCAL
+        val commonAlbum = tracks.map { it.album }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        val batchName = commonAlbum?.takeIf { it.isNotBlank() }
+            ?: _downloaderQuery.value.trim().takeIf { it.isNotBlank() && !it.startsWith("http") }
+            ?: "Descarga ${java.time.LocalDate.now()}"
+        val batchSubfolder = if (_downloadOrganizeByFolder.value) batchName else null
+
+        if (!shouldCreatePlaylist) {
+            tracks.forEach { track ->
+                startDownload(track, dest, subfolderOverride = batchSubfolder)
+            }
+            return
+        }
+
+        val remaining = java.util.concurrent.atomic.AtomicInteger(tracks.size)
+        val downloadedIds = java.util.Collections.synchronizedList(mutableListOf<Long>())
         tracks.forEach { track ->
-            startDownload(track, dest)
+            startDownload(track, dest, subfolderOverride = batchSubfolder) { file ->
+                if (file != null && file.exists()) {
+                    downloadedIds.add(file.absolutePath.hashCode().toLong())
+                }
+                if (remaining.decrementAndGet() == 0 && downloadedIds.isNotEmpty()) {
+                    scope.launch {
+                        val uniqueIds = synchronized(downloadedIds) { downloadedIds.distinct() }
+                        val newPl = Playlist(
+                            id = UUID.randomUUID().toString(),
+                            name = batchName,
+                            songIds = uniqueIds
+                        )
+                        val list = _playlists.value + newPl
+                        _playlists.value = list
+                        repository.savePlaylists(list)
+                    }
+                }
+            }
         }
     }
 
@@ -1141,6 +1407,7 @@ class DesktopMusicViewModel(
             downloaderEngine.cancelTask(id)
         }
         sleepTimerJob?.cancel()
+        discordRpc.shutdown()
         player.stop()
         syncManager.stop()
     }
@@ -1222,10 +1489,32 @@ class DesktopMusicViewModel(
         scope.launch {
             _savedServers.value = repository.loadSavedServers()
             _playlists.value = repository.loadPlaylists()
+            _favoriteSongIds.value = repository.loadFavoriteSongIds()
             if (cached.isEmpty()) {
                 _songs.value = repository.scanLocalSongs()
             }
+            if (_isDiscordRpcEnabled.value) {
+                discordRpc.setEnabled(true)
+            }
             syncManager.start()
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                checkForUpdates(silent = true)
+            }
+        }
+
+        // Mantener Discord Rich Presence sincronizado con la reproducción actual
+        scope.launch {
+            combine(player.currentSong, player.isPlaying) { song, playing -> song to playing }
+                .collect { (song, playing) ->
+                    if (_isDiscordRpcEnabled.value) {
+                        discordRpc.updatePresence(
+                            song = song,
+                            isPlaying = playing,
+                            positionSec = player.currentPositionSec.value,
+                            durationSec = player.durationSec.value
+                        )
+                    }
+                }
         }
     }
 }

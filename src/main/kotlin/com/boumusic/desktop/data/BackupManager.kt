@@ -12,7 +12,8 @@ data class DesktopBackupData(
     val servers: List<FtpConfig>,
     val playlists: List<Playlist>,
     val settings: Map<String, Any>,
-    val statsJson: JSONObject? = null
+    val statsJson: JSONObject? = null,
+    val favoriteSongIds: Set<Long> = emptySet()
 )
 
 object BackupManager {
@@ -21,7 +22,8 @@ object BackupManager {
         servers: List<FtpConfig>,
         playlists: List<Playlist>,
         settings: Map<String, Any> = emptyMap(),
-        statsJson: JSONObject? = null
+        statsJson: JSONObject? = null,
+        favoriteSongIds: Set<Long> = emptySet()
     ): String {
         val root = JSONObject()
         root.put("app", "Boumusic")
@@ -82,6 +84,12 @@ object BackupManager {
 
         if (statsJson != null) {
             root.put("stats", statsJson)
+        }
+
+        if (favoriteSongIds.isNotEmpty()) {
+            val favArr = JSONArray()
+            favoriteSongIds.forEach { favArr.put(it) }
+            root.put("favorites", favArr)
         }
 
         return root.toString(2)
@@ -164,8 +172,14 @@ object BackupManager {
             }
         }
 
+        val favs = mutableSetOf<Long>()
+        val favArr = root.optJSONArray("favorites")
+        if (favArr != null) {
+            for (i in 0 until favArr.length()) favs.add(favArr.getLong(i))
+        }
+
         val statsObj = root.optJSONObject("stats")
-        return DesktopBackupData(servers, playlists, settings, statsObj)
+        return DesktopBackupData(servers, playlists, settings, statsObj, favs)
     }
 
     fun exportPlaylistToM3u8(playlist: Playlist, allSongs: List<Song>): String {

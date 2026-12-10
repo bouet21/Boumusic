@@ -37,7 +37,7 @@ jobs:
 
       - name: Build Linux Tarball & AppImage
         env:
-          APP_VERSION: "2.2.0"
+          APP_VERSION: "2.3.0"
         run: |
           bash scripts/build-linux-tarball.sh
           bash scripts/build-linux-appimage.sh
@@ -108,8 +108,8 @@ jobs:
           $msi = Get-ChildItem -Path build\compose\binaries\main\msi -Filter "*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msi) { Copy-Item $f.FullName dist-windows\ }
           $exe = Get-ChildItem -Path build\compose\binaries\main\exe -Filter "*.exe" -ErrorAction SilentlyContinue
-          foreach ($f in $exe) { Copy-Item $f.FullName -Destination "dist-windows\Boumusic-2.2.0-Setup.exe" }
-          Compress-Archive -Path "build\compose\binaries\main\app\Boumusic" -DestinationPath "dist-windows\Boumusic-Desktop-v2.2.0-windows-x64.zip" -Force
+          foreach ($f in $exe) { Copy-Item $f.FullName -Destination "dist-windows\Boumusic-2.3.0-Setup.exe" }
+          Compress-Archive -Path "build\compose\binaries\main\app\Boumusic" -DestinationPath "dist-windows\Boumusic-Desktop-v2.3.0-windows-x64.zip" -Force
           Get-ChildItem dist-windows | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows Dist Artifacts

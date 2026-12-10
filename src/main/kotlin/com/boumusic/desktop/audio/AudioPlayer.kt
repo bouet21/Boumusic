@@ -59,6 +59,11 @@ class AudioPlayer {
     private val _volume = MutableStateFlow(0.85f)
     val volume: StateFlow<Float> = _volume.asStateFlow()
 
+    private val _spectrumLevels = MutableStateFlow(FloatArray(16))
+    val spectrumLevels: StateFlow<FloatArray> = _spectrumLevels.asStateFlow()
+    private val smoothedBands = FloatArray(16)
+    private var lastSpectrumEmitMs = 0L
+
     val equalizer = DesktopEqualizer()
 
     @Volatile
@@ -420,6 +425,7 @@ class AudioPlayer {
                 }
                 val effectiveVol = (softwareVolume * replayGainMultiplier).coerceIn(0f, 1.25f)
                 equalizer.processPcmBuffer(buffer, bytesRead, channels, effectiveVol)
+                updateSpectrumFromPcm(buffer, bytesRead, channels)
 
                 line.write(buffer, 0, bytesRead)
                 totalBytesRead += bytesRead
@@ -485,6 +491,7 @@ class AudioPlayer {
         if (_isPlaying.value) {
             isPaused = true
             _isPlaying.value = false
+            resetSpectrum()
             try {
                 activeLine?.stop()
             } catch (ignored: Exception) {}
@@ -519,6 +526,55 @@ class AudioPlayer {
         }
         _isPlaying.value = false
         _currentPositionSec.value = 0L
+        resetSpectrum()
+    }
+
+    private fun resetSpectrum() {
+        for (i in smoothedBands.indices) smoothedBands[i] = 0f
+        _spectrumLevels.value = FloatArray(16)
+    }
+
+    private fun updateSpectrumFromPcm(pcm: ByteArray, length: Int, channels: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastSpectrumEmitMs < 45L) return
+        lastSpectrumEmitMs = now
+
+        val frameBytes = (channels * 2).coerceAtLeast(2)
+        val totalFrames = length / frameBytes
+        if (totalFrames < 32) return
+
+        val bandCount = 16
+        val out = FloatArray(bandCount)
+        val samplesToUse = minOf(totalFrames, 256)
+        // 16 bandas logarítmicas simuladas mediante correlación senoidal ligera (Goertzel-style) sobre PCM mono
+        for (b in 0 until bandCount) {
+            val freqNorm = 0.012 * Math.pow(1.26, b.toDouble()) // ~500Hz -> ~16kHz distribuido
+            val omega = 2.0 * Math.PI * freqNorm
+            val cosW = Math.cos(omega)
+            val sinW = Math.sin(omega)
+            var re = 0.0
+            var im = 0.0
+            var c = 1.0
+            var s = 0.0
+            for (i in 0 until samplesToUse) {
+                val byteIdx = i * frameBytes
+                val lo = pcm[byteIdx].toInt() and 0xFF
+                val hi = pcm[byteIdx + 1].toInt()
+                val sample = ((hi shl 8) or lo) / 32768.0
+                re += sample * c
+                im -= sample * s
+                val nextC = c * cosW - s * sinW
+                val nextS = s * cosW + c * sinW
+                c = nextC
+                s = nextS
+            }
+            val mag = (Math.sqrt(re * re + im * im) / (samplesToUse * 0.18)).toFloat().coerceIn(0f, 1f)
+            val prev = smoothedBands[b]
+            val smooth = if (mag > prev) prev * 0.35f + mag * 0.65f else prev * 0.72f + mag * 0.28f
+            smoothedBands[b] = smooth
+            out[b] = smooth
+        }
+        _spectrumLevels.value = out
     }
 
     fun seekTo(seconds: Long) {

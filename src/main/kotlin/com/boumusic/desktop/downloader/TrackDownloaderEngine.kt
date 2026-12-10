@@ -126,6 +126,8 @@ class TrackDownloaderEngine(
      */
     suspend fun executeDownload(
         task: DownloadTask,
+        embedCoverArt: Boolean = true,
+        subfolderName: String? = null,
         onUpdate: (DownloadTask) -> Unit
     ): Result<File?> = withContext(Dispatchers.IO) {
         val track = task.track
@@ -168,13 +170,16 @@ class TrackDownloaderEngine(
                         }
 
                         if (downloaded && rawOutFile.exists() && rawOutFile.length() > 1024) {
-                            val playableFile = if (hasFfmpeg && !rawOutFile.extension.equals("mp3", ignoreCase = true)) {
-                                onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.92f, statusMessage = "Convirtiendo a MP3 (320kbps)..."))
-                                convertToMp3WithMetadata(task.id, ffmpeg, rawOutFile, File(taskTempDir, "$sanitizedBaseName.mp3"), track) ?: rawOutFile
+                            val coverFile = if (embedCoverArt && hasFfmpeg && !track.coverUrl.isNullOrBlank()) {
+                                com.boumusic.desktop.audio.AudioTagEditor.downloadCoverImage(track.coverUrl, File(taskTempDir, "cover.jpg"))
+                            } else null
+                            val playableFile = if (hasFfmpeg && (!rawOutFile.extension.equals("mp3", ignoreCase = true) || coverFile != null)) {
+                                onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.92f, statusMessage = "Convirtiendo a MP3 (320kbps) con carátula..."))
+                                convertToMp3WithMetadata(task.id, ffmpeg, rawOutFile, File(taskTempDir, "$sanitizedBaseName.mp3"), track, coverFile) ?: rawOutFile
                             } else {
                                 rawOutFile
                             }
-                            return@withContext finalizeDownload(task, playableFile, onUpdate)
+                            return@withContext finalizeDownload(task, playableFile, subfolderName, onUpdate)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -270,7 +275,23 @@ class TrackDownloaderEngine(
                 return@withContext Result.failure(Exception(err))
             }
 
-            return@withContext finalizeDownload(task, generatedFile, onUpdate)
+            // Incrustar carátula HD + etiquetas ID3v2 limpias en el MP3 descargado
+            val finalAudioFile = if (embedCoverArt && hasFfmpeg && !track.coverUrl.isNullOrBlank() &&
+                generatedFile.extension.equals("mp3", ignoreCase = true)
+            ) {
+                val coverFile = com.boumusic.desktop.audio.AudioTagEditor.downloadCoverImage(track.coverUrl, File(taskTempDir, "cover.jpg"))
+                if (coverFile != null) {
+                    onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.95f, statusMessage = "Incrustando carátula HD y metadatos..."))
+                    embedCoverIntoMp3(task.id, ffmpeg, generatedFile, File(taskTempDir, "${sanitizedBaseName}_tagged.mp3"), track, coverFile)
+                        ?: generatedFile
+                } else {
+                    generatedFile
+                }
+            } else {
+                generatedFile
+            }
+
+            return@withContext finalizeDownload(task, finalAudioFile, subfolderName, onUpdate)
         } catch (ce: CancellationException) {
             cancelTask(task.id)
             throw ce
@@ -367,19 +388,28 @@ class TrackDownloaderEngine(
         ffmpeg: File,
         inputFile: File,
         outputFile: File,
-        track: DownloadTrackItem
+        track: DownloadTrackItem,
+        coverFile: File? = null
     ): File? {
         return try {
             val cmd = mutableListOf(
                 ffmpeg.absolutePath,
                 "-y",
-                "-i", inputFile.absolutePath,
-                "-vn",
-                "-codec:a", "libmp3lame",
-                "-b:a", "320k",
-                "-id3v2_version", "3",
-                "-metadata", "title=${track.title}",
-                "-metadata", "artist=${track.artist}"
+                "-i", inputFile.absolutePath
+            )
+            if (coverFile != null && coverFile.exists()) {
+                cmd.addAll(listOf("-i", coverFile.absolutePath, "-map", "0:a:0", "-map", "1:v:0", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic"))
+            } else {
+                cmd.add("-vn")
+            }
+            cmd.addAll(
+                listOf(
+                    "-codec:a", "libmp3lame",
+                    "-b:a", "320k",
+                    "-id3v2_version", "3",
+                    "-metadata", "title=${track.title}",
+                    "-metadata", "artist=${track.artist}"
+                )
             )
             if (track.album.isNotBlank()) {
                 cmd.addAll(listOf("-metadata", "album=${track.album}"))
@@ -390,7 +420,6 @@ class TrackDownloaderEngine(
             pb.redirectErrorStream(true)
             val proc = pb.start()
             activeProcesses[taskId] = proc
-            // Drenar stdout/stderr para evitar deadlocks en el buffer del proceso
             proc.inputStream.bufferedReader().use { it.readText() }
             val finished = proc.waitFor(120, TimeUnit.SECONDS)
             activeProcesses.remove(taskId)
@@ -409,17 +438,75 @@ class TrackDownloaderEngine(
         }
     }
 
+    private fun embedCoverIntoMp3(
+        taskId: String,
+        ffmpeg: File,
+        inputFile: File,
+        outputFile: File,
+        track: DownloadTrackItem,
+        coverFile: File
+    ): File? {
+        return try {
+            val cmd = mutableListOf(
+                ffmpeg.absolutePath,
+                "-y",
+                "-i", inputFile.absolutePath,
+                "-i", coverFile.absolutePath,
+                "-map", "0:a:0",
+                "-map", "1:v:0",
+                "-c:a", "copy",
+                "-c:v", "mjpeg",
+                "-disposition:v:0", "attached_pic",
+                "-id3v2_version", "3",
+                "-metadata", "title=${track.title}",
+                "-metadata", "artist=${track.artist}"
+            )
+            if (track.album.isNotBlank()) {
+                cmd.addAll(listOf("-metadata", "album=${track.album}"))
+            }
+            cmd.add(outputFile.absolutePath)
+
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            activeProcesses[taskId] = proc
+            proc.inputStream.bufferedReader().use { it.readText() }
+            val finished = proc.waitFor(60, TimeUnit.SECONDS)
+            activeProcesses.remove(taskId)
+            if (!finished) {
+                proc.destroyForcibly()
+                return null
+            }
+            if (proc.exitValue() == 0 && outputFile.exists() && outputFile.length() > 1024) {
+                // Conservar el nombre de archivo original limpio
+                val finalNamed = File(inputFile.parentFile, inputFile.name)
+                if (outputFile.canonicalPath != finalNamed.canonicalPath) {
+                    outputFile.copyTo(finalNamed, overwrite = true)
+                    outputFile.delete()
+                }
+                finalNamed
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun finalizeDownload(
         task: DownloadTask,
         generatedFile: File,
+        subfolderName: String?,
         onUpdate: (DownloadTask) -> Unit
     ): Result<File?> = withContext(Dispatchers.IO) {
         val track = task.track
+        val cleanSubfolder = subfolderName?.takeIf { it.isNotBlank() }?.let { sanitizeFilename(it) }
         onUpdate(task.copy(stage = DownloadStage.CONVERTING, progress = 0.96f, statusMessage = "Guardando archivo..."))
 
         // 1. Destino LOCAL
         if (task.destination.type == DestinationType.LOCAL) {
-            val targetDir = task.destination.localFolder ?: repository.defaultMusicDir
+            val baseDir = task.destination.localFolder ?: repository.defaultMusicDir
+            val targetDir = if (cleanSubfolder != null) File(baseDir, cleanSubfolder) else baseDir
             if (!targetDir.exists()) targetDir.mkdirs()
             val destFile = File(targetDir, generatedFile.name)
 
@@ -466,11 +553,16 @@ class TrackDownloaderEngine(
 
         onUpdate(task.copy(stage = DownloadStage.UPLOADING, progress = 0.97f, statusMessage = "Subiendo a ${serverConfig.name}..."))
 
-        val remoteDir = if (serverConfig.isSmb) {
-            // Para SMB ya nos conectamos al share (cleanSmbShare); remoteSubPath "" significa raíz del share
+        val baseRemoteDir = if (serverConfig.isSmb) {
             task.destination.remoteSubPath
         } else {
             task.destination.remoteSubPath.ifBlank { "/" }
+        }
+        val remoteDir = if (cleanSubfolder != null) {
+            val trimmedBase = baseRemoteDir.trimEnd('/', '\\')
+            if (trimmedBase.isBlank()) cleanSubfolder else "$trimmedBase/$cleanSubfolder"
+        } else {
+            baseRemoteDir
         }
 
         val uploadRes = if (serverConfig.isSmb) {

@@ -25,6 +25,9 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -425,6 +428,8 @@ private fun SongRowItem(
     viewModel: DesktopMusicViewModel
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val favoriteIds by viewModel.favoriteSongIds.collectAsState()
+    val isFav = favoriteIds.contains(song.id)
     val bg = if (isCurrent) NeonCyan.copy(alpha = 0.12f) else DarkSurface
 
     Row(
@@ -485,7 +490,21 @@ private fun SongRowItem(
             fontSize = 11.sp
         )
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+
+        IconButton(
+            onClick = { viewModel.toggleFavorite(song) },
+            modifier = Modifier.size(28.dp)
+        ) {
+            Icon(
+                imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = if (isFav) "Quitar de favoritas" else "Marcar favorita",
+                tint = if (isFav) androidx.compose.ui.graphics.Color(0xFFFF4081) else TextMuted.copy(alpha = 0.65f),
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
 
         // Menú de opciones de la pista (⋮)
         Box {
@@ -542,6 +561,22 @@ private fun SongRowItem(
                         showMenu = false
                     }
                 )
+
+                if (!song.isRemote) {
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Editar metadatos y carátula", color = TextPrimary, fontSize = 12.sp)
+                            }
+                        },
+                        onClick = {
+                            viewModel.showTagEditorDialog.value = song
+                            showMenu = false
+                        }
+                    )
+                }
 
                 DropdownMenuItem(
                     text = {

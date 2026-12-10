@@ -20,15 +20,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -37,6 +42,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +65,7 @@ import com.boumusic.desktop.ui.theme.ElectricPurple
 import com.boumusic.desktop.ui.theme.NeonCyan
 import com.boumusic.desktop.ui.theme.TextPrimary
 import com.boumusic.desktop.ui.theme.TextSecondary
+import com.boumusic.desktop.system.UpdateChecker
 import com.boumusic.desktop.viewmodel.DesktopMusicViewModel
 import java.awt.FileDialog
 import java.awt.Frame
@@ -69,6 +77,12 @@ fun CustomizationScreen(
     viewModel: DesktopMusicViewModel,
     modifier: Modifier = Modifier
 ) {
+    val isDiscordRpcEnabled by viewModel.isDiscordRpcEnabled.collectAsState()
+    val isVisualizerEnabled by viewModel.isVisualizerEnabled.collectAsState()
+    val isAutoPlayEnabled by viewModel.isAutoPlayEnabled.collectAsState()
+    val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsState()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsState()
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -400,6 +414,132 @@ fun CustomizationScreen(
                     checkedTrackColor = NeonCyan.copy(alpha = 0.3f)
                 )
             )
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // SECCIÓN 4B: INTEGRACIONES Y FUNCIONES INTELIGENTES (#6, #7, #10)
+        SectionTitle("INTEGRACIONES Y FUNCIONES INTELIGENTES", Icons.Default.GraphicEq)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DarkSurface)
+                .border(1.dp, DarkCardBorder, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SportsEsports, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text("Discord Rich Presence", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("Muestra la canción que estás escuchando en tu perfil de Discord automáticamente", color = TextSecondary, fontSize = 12.sp)
+                    }
+                }
+                Switch(
+                    checked = isDiscordRpcEnabled,
+                    onCheckedChange = { viewModel.setDiscordRpcEnabled(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = NeonCyan,
+                        checkedTrackColor = NeonCyan.copy(alpha = 0.3f)
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text("Visualizador de audio en tiempo real", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("Barras de espectro neón reactivas al audio PCM en la barra del reproductor", color = TextSecondary, fontSize = 12.sp)
+                    }
+                }
+                Switch(
+                    checked = isVisualizerEnabled,
+                    onCheckedChange = { viewModel.setVisualizerEnabled(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = NeonCyan,
+                        checkedTrackColor = NeonCyan.copy(alpha = 0.3f)
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AllInclusive, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text("Radio infinita / Auto-play inteligente", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("Al terminar la cola, continúa con canciones similares por artista, género o álbum", color = TextSecondary, fontSize = 12.sp)
+                    }
+                }
+                Switch(
+                    checked = isAutoPlayEnabled,
+                    onCheckedChange = { viewModel.toggleAutoPlay() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = NeonCyan,
+                        checkedTrackColor = NeonCyan.copy(alpha = 0.3f)
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // SECCIÓN 4C: ACTUALIZACIONES DE BOUMUSIC (#5)
+        SectionTitle("ACTUALIZACIONES (v${UpdateChecker.CURRENT_VERSION})", Icons.Default.SystemUpdateAlt)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DarkSurface)
+                .border(1.dp, DarkCardBorder, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Boumusic Desktop v${UpdateChecker.CURRENT_VERSION}", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    text = updateStatusMessage ?: "Comprueba si hay una nueva versión oficial en GitHub Releases",
+                    color = if (updateStatusMessage?.contains("Nueva versión") == true) NeonCyan else TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Button(
+                onClick = { viewModel.checkForUpdates(silent = false) },
+                enabled = !isCheckingUpdates,
+                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                if (isCheckingUpdates) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = DarkBackground,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text("Buscar actualizaciones", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))

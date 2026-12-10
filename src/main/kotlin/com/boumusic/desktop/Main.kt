@@ -37,6 +37,7 @@ import com.boumusic.desktop.ui.components.PlayerBar
 import com.boumusic.desktop.ui.components.Sidebar
 import com.boumusic.desktop.ui.components.SleepTimerDialog
 import com.boumusic.desktop.ui.components.SongDetailsDialog
+import com.boumusic.desktop.ui.components.TagEditorDialog
 import com.boumusic.desktop.ui.screens.BackupScreen
 import com.boumusic.desktop.ui.screens.CustomizationScreen
 import com.boumusic.desktop.ui.screens.DownloaderScreen
@@ -50,7 +51,9 @@ import com.boumusic.desktop.ui.theme.BoumusicDesktopTheme
 import com.boumusic.desktop.ui.util.WindowsDarkThemeHelper
 import com.boumusic.desktop.viewmodel.DesktopMusicViewModel
 import com.boumusic.desktop.viewmodel.DesktopSection
+import java.awt.Desktop
 import java.io.File
+import java.net.URI
 
 fun main() {
     com.boumusic.desktop.ui.theme.DesktopThemeManager.init()
@@ -71,6 +74,8 @@ fun main() {
     val songToAddToPlaylist by viewModel.showAddToPlaylistDialog.collectAsState()
     val songToDelete by viewModel.showDeleteSongDialog.collectAsState()
     val deleteSongError by viewModel.deleteSongError.collectAsState()
+    val songToEditTags by viewModel.showTagEditorDialog.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
 
     val currentSong by viewModel.player.currentSong.collectAsState()
     val isPlaying by viewModel.player.isPlaying.collectAsState()
@@ -206,6 +211,68 @@ fun main() {
                         song = s,
                         viewModel = viewModel,
                         onDismiss = { viewModel.showAddToPlaylistDialog.value = null }
+                    )
+                }
+
+                songToEditTags?.let { s ->
+                    TagEditorDialog(
+                        song = s,
+                        viewModel = viewModel,
+                        onDismiss = { viewModel.showTagEditorDialog.value = null }
+                    )
+                }
+
+                availableUpdate?.let { upd ->
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissUpdateDialog() },
+                        containerColor = com.boumusic.desktop.ui.theme.DarkSurface,
+                        shape = RoundedCornerShape(18.dp),
+                        title = {
+                            Text(
+                                text = "🚀 Nueva versión disponible (${upd.versionTag})",
+                                color = com.boumusic.desktop.ui.theme.NeonCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column {
+                                Text(
+                                    text = upd.title,
+                                    color = com.boumusic.desktop.ui.theme.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                if (upd.notes.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = upd.notes.take(450) + if (upd.notes.length > 450) "..." else "",
+                                        color = com.boumusic.desktop.ui.theme.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    try {
+                                        val url = upd.directDownloadUrl ?: upd.releasePageUrl
+                                        if (Desktop.isDesktopSupported()) {
+                                            Desktop.getDesktop().browse(URI(url))
+                                        }
+                                    } catch (_: Exception) {}
+                                    viewModel.dismissUpdateDialog()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = com.boumusic.desktop.ui.theme.NeonCyan)
+                            ) {
+                                Text("Descargar actualización", color = com.boumusic.desktop.ui.theme.DarkBackground, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                                Text("Más tarde", color = com.boumusic.desktop.ui.theme.TextSecondary)
+                            }
+                        }
                     )
                 }
 

@@ -1,4 +1,4 @@
-﻿5e8565a7131ee00064f14f0b1892f82dadb2983f55ffab6930f7d9c08bcd15a3  Boumusic-2.2.0-Setup.exe
+5e8565a7131ee00064f14f0b1892f82dadb2983f55ffab6930f7d9c08bcd15a3  Boumusic-2.2.0-Setup.exe
 8442e2205f836fb02fc733c41f5e48f76b532c02818960018b3c80b16efd1cb0  Boumusic-2.2.0-linux-x64.tar.gz
 5bb48dfed90c1970bfd1d38233c587f2fcc7c8a9ffbdd93b8c982d8c3e15afee  Boumusic-2.2.0-x86_64.AppImage
 f4fd7a31c733d4baf3a8dd3a2bdedf93de2d2206bd6f41a85703c06df74315cc  Boumusic-2.2.0.msi

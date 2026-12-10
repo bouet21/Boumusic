@@ -120,6 +120,13 @@ class HistoryAndStatsManager {
         _topSongsFlow.value = top
     }
 
+    fun getPlayCount(songId: Long): Int = historyMap[songId]?.playCount ?: 0
+
+    fun getAllPlayedSongIds(): Set<Long> = historyMap.keys.toSet()
+
+    fun getMostPlayedSongIds(limit: Int = 50): List<Long> =
+        historyMap.values.sortedByDescending { it.playCount }.take(limit).map { it.songId }
+
     private fun scheduleSave() {
         saveJob?.cancel()
         saveJob = scope.launch {

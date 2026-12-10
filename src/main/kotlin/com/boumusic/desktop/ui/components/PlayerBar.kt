@@ -1,5 +1,6 @@
 package com.boumusic.desktop.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +20,10 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -42,10 +46,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.boumusic.desktop.ui.theme.AppThemeState
 import com.boumusic.desktop.ui.theme.DarkBackground
 import com.boumusic.desktop.ui.theme.DarkCardBorder
 import com.boumusic.desktop.ui.theme.DarkSurface
@@ -72,16 +82,37 @@ fun PlayerBar(
     val repeatMode by viewModel.repeatMode.collectAsState()
     val currentSection by viewModel.currentSection.collectAsState()
     val sleepTimer by viewModel.sleepTimerMinutes.collectAsState()
+    val favoriteIds by viewModel.favoriteSongIds.collectAsState()
+    val isAutoPlay by viewModel.isAutoPlayEnabled.collectAsState()
+    val isVisualizerEnabled by viewModel.isVisualizerEnabled.collectAsState()
+    val spectrumLevels by viewModel.player.spectrumLevels.collectAsState()
 
-    Row(
+    val isCurrentFav = currentSong != null && favoriteIds.contains(currentSong!!.id)
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(88.dp)
             .background(DarkSurface)
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        // Izquierda: Información de la pista
+        // Visualizador de espectro de audio en tiempo real (#7)
+        if (isVisualizerEnabled && AppThemeState.animationsEnabled) {
+            AudioSpectrumStrip(
+                levels = spectrumLevels,
+                isPlaying = isPlaying,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp)
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+        // Izquierda: Información de la pista + Favorito
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically
@@ -96,7 +127,7 @@ fun PlayerBar(
                 Text("🎵", fontSize = 20.sp)
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = currentSong?.title ?: "No hay canción seleccionada",
                     color = TextPrimary,
@@ -114,6 +145,19 @@ fun PlayerBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            currentSong?.let { song ->
+                IconButton(
+                    onClick = { viewModel.toggleFavorite(song) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isCurrentFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (isCurrentFav) "Quitar de favoritas" else "Añadir a favoritas",
+                        tint = if (isCurrentFav) Color(0xFFFF4081) else TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -170,6 +214,16 @@ fun PlayerBar(
                         repeatIcon,
                         contentDescription = repeatMode.label,
                         tint = repeatTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                // Radio infinita / Auto-play (#10)
+                IconButton(onClick = { viewModel.toggleAutoPlay() }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Default.AllInclusive,
+                        contentDescription = if (isAutoPlay) "Auto-play activo" else "Auto-play desactivado",
+                        tint = if (isAutoPlay) ElectricPurple else TextMuted,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -350,6 +404,35 @@ fun PlayerBar(
                     modifier = Modifier.width(36.dp).padding(start = 4.dp)
                 )
             }
+        }
+        }
+    }
+}
+
+@Composable
+private fun AudioSpectrumStrip(
+    levels: FloatArray,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val barBrush = Brush.horizontalGradient(listOf(NeonCyan, ElectricPurple, NeonCyan))
+    Canvas(modifier = modifier.background(DarkBackground.copy(alpha = 0.65f))) {
+        val count = levels.size.coerceAtLeast(1)
+        val totalBars = count * 2 // espejo sutil para llenar todo el ancho con estética profesional
+        val gap = 4f
+        val barWidth = ((size.width - gap * (totalBars + 1)) / totalBars).coerceAtLeast(3f)
+        for (i in 0 until totalBars) {
+            val bandIdx = if (i < count) i else (totalBars - 1 - i)
+            val raw = if (isPlaying) levels[bandIdx].coerceIn(0f, 1f) else 0.04f
+            val h = (size.height * (0.12f + raw * 0.88f)).coerceIn(2f, size.height)
+            val x = gap + i * (barWidth + gap)
+            drawRoundRect(
+                brush = barBrush,
+                topLeft = Offset(x, size.height - h),
+                size = Size(barWidth, h),
+                cornerRadius = CornerRadius(2f, 2f),
+                alpha = if (isPlaying) 0.85f else 0.25f
+            )
         }
     }
 }

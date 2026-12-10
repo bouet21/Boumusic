@@ -613,4 +613,45 @@ class DesktopMusicTest {
             if (tempFile.exists()) tempFile.delete()
         }
     }
+
+    @Test
+    fun testUpdateCheckerVersionComparison() {
+        assertTrue(com.boumusic.desktop.system.UpdateChecker.isNewerVersion("v2.4.0", "2.3.0"))
+        assertTrue(com.boumusic.desktop.system.UpdateChecker.isNewerVersion("2.3.1", "2.3.0"))
+        assertTrue(com.boumusic.desktop.system.UpdateChecker.isNewerVersion("v3.0.0", "2.9.9"))
+        assertFalse(com.boumusic.desktop.system.UpdateChecker.isNewerVersion("v2.3.0", "2.3.0"))
+        assertFalse(com.boumusic.desktop.system.UpdateChecker.isNewerVersion("v2.2.9", "2.3.0"))
+    }
+
+    @Test
+    fun testDiscordRpcFrameAndLifecycle() {
+        val rpc = com.boumusic.desktop.system.DiscordRpcManager()
+        val samplePayload = """{"cmd":"SET_ACTIVITY","args":{"pid":1234}}"""
+        val frame = rpc.encodeFrame(1, samplePayload)
+        assertEquals(8 + samplePayload.toByteArray(Charsets.UTF_8).size, frame.size)
+        assertEquals(1.toByte(), frame[0])
+        rpc.shutdown()
+        assertFalse(rpc.isEnabled)
+    }
+
+    @Test
+    fun testBackupFavoritesRoundTripAndSmartPlaylists() {
+        val favs = setOf(101L, 202L, 303L)
+        val json = BackupManager.generateBackupJson(emptyList(), emptyList(), favoriteSongIds = favs)
+        assertTrue(json.contains("favorites"))
+        val parsed = BackupManager.parseBackupJson(json)
+        assertEquals(favs, parsed.favoriteSongIds)
+
+        val vm = com.boumusic.desktop.viewmodel.DesktopMusicViewModel()
+        try {
+            val s = Song(999991L, "Fav Test", "Artist X", "Album X", 180000L, "C:\\Music\\fav_test.mp3")
+            val before = vm.isFavorite(s.id)
+            vm.toggleFavorite(s)
+            assertEquals(!before, vm.isFavorite(s.id))
+            vm.toggleFavorite(s)
+            assertEquals(before, vm.isFavorite(s.id))
+        } finally {
+            vm.shutdown()
+        }
+    }
 }
